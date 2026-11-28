@@ -68,7 +68,7 @@ type Agente struct {
 	fila       chan coleta.Coletor
 	porTipo    map[string]coleta.Coletor
 	forcar     map[string]bool      // "coletar agora": envia mesmo sem mudança
-	recusadas  map[string]time.Time // versão oferecida que falhou ao aplicar: não tenta de novo por 6 h
+	recusadas  map[string]time.Time // versão oferecida que falhou ao aplicar → até quando não tenta de novo
 	motor      atomic.Pointer[edr.Motor]
 	sysmonEm   time.Time   // última conferência do Sysmon (instalar/atualizar configuração)
 	sysmonJa   atomic.Bool // conteúdo novo com outra configuração do Sysmon: conferir sem esperar 6 h
@@ -409,7 +409,9 @@ func (a *Agente) aplicarConteudo(c *conteudo.Conteudo) bool {
 }
 
 func (a *Agente) atualizar(o atualizacao.Oferta) {
-	if t, ok := a.recusadas[o.Manifesto]; ok && time.Since(t) < 6*time.Hour {
+	// a hora guardada é a de parede (Round(0)): no Windows o relógio monotônico não anda com a
+	// máquina suspensa, e um notebook ficaria dias sem tentar de novo
+	if ate, ok := a.recusadas[o.Manifesto]; ok && time.Now().Round(0).Before(ate) {
 		return
 	}
 	m, err := atualizacao.Aplicar(o, atualizacao.ChavePublica(), a.Versao, a.Exe, a.Cliente, a.Estado)
@@ -419,7 +421,11 @@ func (a *Agente) atualizar(o atualizacao.Oferta) {
 		return
 	}
 	if err != nil {
-		a.recusadas[o.Manifesto] = time.Now()
+		espera := 6 * time.Hour
+		if errors.Is(err, atualizacao.ErrTransitorio) {
+			espera = 10 * time.Minute
+		}
+		a.recusadas[o.Manifesto] = time.Now().Round(0).Add(espera)
 		a.diag.erro("atualização recusada: %v", err)
 	}
 }

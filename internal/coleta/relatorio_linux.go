@@ -63,7 +63,11 @@ func valor(m map[string]any) float64 {
 	return n
 }
 
-func proxyHora(ctx context.Context, ini time.Time) (map[string]any, error) {
+// maxHosts: teto da lista completa de domínios da hora (conferida pelo Central com os indicadores de
+// ameaça do módulo Threat Intelligence e descartada; o Central não guarda)
+const maxHosts = 10000
+
+func proxyHora(ctx context.Context, ini time.Time, comHosts bool) (map[string]any, error) {
 	fim := ini.Add(time.Hour)
 	p, err := planoFirewall()
 	if err != nil {
@@ -144,8 +148,22 @@ func proxyHora(ctx context.Context, ini time.Time) (map[string]any, error) {
 	if len(lb) > 30 {
 		lb = lb[:30]
 	}
-	return map[string]any{"total": total, "bloqueados": blq, "bytes": bytes, "sites": topItens(sites, 60), "usuarios": topItens(usuarios, 40),
-		"sitesBloqueados": lb, "finalidades": finalidades(ctx, sites)}, nil
+	r := map[string]any{"total": total, "bloqueados": blq, "bytes": bytes, "sites": topItens(sites, 60), "usuarios": topItens(usuarios, 40),
+		"sitesBloqueados": lb, "finalidades": finalidades(ctx, sites)}
+	if comHosts {
+		hosts := make([]string, 0, min(len(sites), maxHosts))
+		for h := range sites {
+			if len(hosts) >= maxHosts {
+				break
+			}
+			if h != "" && h != "<nil>" {
+				hosts = append(hosts, h)
+			}
+		}
+		sort.Strings(hosts)
+		r["hosts"] = hosts
+	}
+	return r, nil
 }
 
 // proxyAgora: top usuários e sites por volume na janela curta do plano (como os cards da Dashboard da v4)
@@ -276,9 +294,13 @@ func relatorioHoras(ctx context.Context) (any, error) {
 	ids := idsHoras(horas)
 	var r []map[string]any
 	var erros []string
+	// lista completa de domínios: só da última hora fechada e só nos primeiros minutos da hora nova
+	// (2 envios por hora em vez de 12 — a lista é grande)
+	fechada := ultima.Add(-time.Hour)
+	recente := time.Since(ultima) < 12*time.Minute
 	for _, h := range horas {
 		item := map[string]any{"hora": h.UTC().Format(time.RFC3339)}
-		if p, err := proxyHora(ctx, h); err == nil {
+		if p, err := proxyHora(ctx, h, recente && h.Equal(fechada)); err == nil {
 			item["proxy"] = p
 		} else {
 			erros = append(erros, limitar(err.Error(), 200))

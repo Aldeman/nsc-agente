@@ -29,6 +29,10 @@ var chavePublicaB64 string
 // gerenciador de serviços (SCM / systemd) subir a versão nova.
 var ErrReiniciar = errors.New("versão nova instalada; reiniciando")
 
+// ErrTransitorio: falha de rede ou de disco durante a troca (ex.: notebook suspenso no meio do
+// download). Vale tentar de novo logo; manifesto ou binário que não conferem, não.
+var ErrTransitorio = errors.New("falha temporária")
+
 const tamanhoMax = 64 << 20
 const tentativasMax = 3
 
@@ -124,12 +128,15 @@ func Aplicar(o Oferta, chave ed25519.PublicKey, versaoAtual, exe string, b Baixa
 	novo := exe + ".novo"
 	f, err := os.OpenFile(novo, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
-		return m, err
+		return m, fmt.Errorf("%w: %v", ErrTransitorio, err)
 	}
 	h := sha256.New()
 	err = b.Baixar("/v1/agente/"+arq.Arquivo, io.MultiWriter(f, h), arq.Tamanho)
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %v", ErrTransitorio, err)
 	}
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != arq.SHA256 {
 		err = fmt.Errorf("SHA-256 do binário não confere com o manifesto")
@@ -144,11 +151,11 @@ func Aplicar(o Oferta, chave ed25519.PublicKey, versaoAtual, exe string, b Baixa
 	os.Remove(anterior)
 	if err := os.Rename(exe, anterior); err != nil {
 		os.Remove(novo)
-		return m, err
+		return m, fmt.Errorf("%w: %v", ErrTransitorio, err)
 	}
 	if err := os.Rename(novo, exe); err != nil {
 		os.Rename(anterior, exe)
-		return m, err
+		return m, fmt.Errorf("%w: %v", ErrTransitorio, err)
 	}
 	est.Pendente = &estado.Pendente{De: versaoAtual, Para: m.Versao, Em: time.Now().Format(time.RFC3339)}
 	if err := est.Salvar(); err != nil {

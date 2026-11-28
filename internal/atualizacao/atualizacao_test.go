@@ -116,6 +116,9 @@ func TestRecusas(t *testing.T) {
 			if err == nil || errors.Is(err, ErrReiniciar) {
 				t.Fatalf("deveria recusar, veio %v", err)
 			}
+			if errors.Is(err, ErrTransitorio) {
+				t.Fatalf("recusa de verificação não pode ser temporária: %v", err)
+			}
 			if ler(t, exe) != "versao-velha" || est.Pendente != nil {
 				t.Fatal("executável ou estado mexidos numa oferta recusada")
 			}
@@ -131,6 +134,19 @@ func TestRecusas(t *testing.T) {
 	o.Manifesto = base64.StdEncoding.EncodeToString(corpo)
 	if _, err := Verificar(o, pub); err == nil {
 		t.Fatal("manifesto adulterado passou")
+	}
+}
+
+// download interrompido (notebook suspenso, rede caiu): falha temporária, tenta de novo logo
+func TestDownloadInterrompidoETemporario(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	exe, est := preparar(t)
+	_, err := Aplicar(oferta(t, priv, "0.3.0", []byte("versao-nova"), nil), pub, "0.2.5", exe, baixadorFalso{}, est)
+	if !errors.Is(err, ErrTransitorio) {
+		t.Fatalf("esperava ErrTransitorio, veio %v", err)
+	}
+	if ler(t, exe) != "versao-velha" || est.Pendente != nil {
+		t.Fatal("executável ou estado mexidos num download que falhou")
 	}
 }
 

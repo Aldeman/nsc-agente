@@ -22,7 +22,9 @@ Somente ao Central da empresa (`agentes.nscontrol.com.br`), por TLS mútuo:
 - **Conector de firewall** (só quando instalado num firewall NSControl da empresa): estado do firewall,
   dos links e dos túneis, aparelhos da rede local (IP, MAC e nome), resumos por hora da navegação que
   passa pelo proxy da empresa (sites, usuários, volume e bloqueios) e o resultado das buscas feitas no
-  console (por IP, MAC, domínio ou usuário).
+  console (por IP, MAC, domínio ou usuário). Com o módulo Threat Intelligence, também a lista dos
+  domínios acessados na última hora, que o Central confere com listas públicas de endereços maliciosos
+  e descarta em seguida (a lista não fica guardada).
 
 Nas estações, o agente **não** coleta conteúdo de arquivos, e-mails, mensagens, senhas, histórico do
 navegador nem capturas de tela.
@@ -48,6 +50,7 @@ suporte@nscontrol.com.br
 code and sends, only to that organization's NSControl Central over mutual TLS: device identification,
 installed software, security posture, security events (antivirus detections, USB storage use and,
 when enabled, EDR rule alerts) and hardware health. When installed on an NSControl firewall it also
-sends firewall status and hourly summaries of web traffic through the company proxy. On workstations
+sends firewall status and hourly summaries of web traffic through the company proxy, plus the list of
+domains accessed in the last hour, which the Central checks against public threat feeds and discards. On workstations
 it does not collect file contents, e-mail, messages, passwords, browser history or screenshots. Sending stops when the device is removed in the
 console or when `nsc-agente desinstalar` is run on the machine.
