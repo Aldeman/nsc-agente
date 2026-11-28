@@ -354,6 +354,7 @@ func coletoresSO() []Coletor {
 		{Tipo: "defender", Intervalo: 15 * time.Minute, Coletar: defender},
 		{Tipo: "saude", Intervalo: time.Hour, Coletar: saude},
 		{Tipo: "atualizacoes", Intervalo: 6 * time.Hour, Coletar: atualizacoes, TempoMax: 20 * time.Minute},
+		{Tipo: "bitlocker", Intervalo: 6 * time.Hour, Coletar: chavesBitLocker},
 	}
 }
 
