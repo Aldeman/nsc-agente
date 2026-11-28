@@ -17,13 +17,14 @@ import (
 )
 
 // Resumo por HORA do firewall (navegação e IDS) para os gráficos e relatórios do Central. Na 1ª vez
-// manda as últimas 24 h; depois, as 3 últimas horas completas (o Central grava por hora, sem duplicar).
+// manda as últimas 24 h; depois, a hora em andamento (parcial) e as 3 anteriores, a cada 5 min — o Central
+// grava por hora e substitui a hora que chega de novo, então a parcial vai sendo completada.
 
 func coletoresRelatorio() []Coletor {
 	if !ModoFirewall() {
 		return nil
 	}
-	return []Coletor{{Tipo: "firewall_horas", Intervalo: 15 * time.Minute, Coletar: relatorioHoras, TempoMax: 10 * time.Minute}}
+	return []Coletor{{Tipo: "firewall_horas", Intervalo: 5 * time.Minute, Coletar: relatorioHoras, TempoMax: 4 * time.Minute}}
 }
 
 type itemHora struct {
@@ -68,7 +69,16 @@ func proxyHora(ctx context.Context, ini time.Time) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	q := p.Loki.Relatorio
+	q := p.Loki.Relatorio // cópia: a janela da hora parcial muda só aqui
+	// hora em andamento: o Loki não calcula com o fim no futuro (volta vazio) — consulta até agora, com a
+	// janela desde o início da hora
+	if agora := time.Now(); fim.After(agora) {
+		janela := fmt.Sprintf("[%ds]", max(1, int(agora.Sub(ini).Seconds())))
+		for _, c := range []*string{&q.PorSite, &q.PorUsuario, &q.BytesSite, &q.BytesUsuario} {
+			*c = strings.ReplaceAll(*c, "[1h]", janela)
+		}
+		fim = agora
+	}
 	sites, usuarios, bloqueados := map[string]*itemHora{}, map[string]*itemHora{}, map[string]*itemHora{}
 	pega := func(m map[string]*itemHora, k string) *itemHora {
 		if m[k] == nil {
@@ -136,6 +146,38 @@ func proxyHora(ctx context.Context, ini time.Time) (map[string]any, error) {
 	}
 	return map[string]any{"total": total, "bloqueados": blq, "bytes": bytes, "sites": topItens(sites, 60), "usuarios": topItens(usuarios, 40),
 		"sitesBloqueados": lb, "finalidades": finalidades(ctx, sites)}, nil
+}
+
+// proxyAgora: top usuários e sites por volume na janela curta do plano (como os cards da Dashboard da v4)
+func proxyAgora(ctx context.Context, p *PlanoFirewall) map[string]any {
+	a := p.Loki.Agora
+	if a.PorUsuario == "" || a.PorSite == "" {
+		return nil
+	}
+	top := func(query, campo string) ([]itemHora, bool) {
+		l, err := lokiVetor(ctx, query, time.Now())
+		if err != nil {
+			return nil, false
+		}
+		r := []itemHora{}
+		for _, x := range l {
+			nome, n := fmt.Sprint(mapa(x["metric"])[campo]), valor(x)
+			if n > 0 && nome != "" && nome != "<nil>" {
+				r = append(r, itemHora{Nome: nome, Bytes: n})
+			}
+		}
+		sort.Slice(r, func(i, j int) bool { return r[i].Bytes > r[j].Bytes })
+		if len(r) > 5 {
+			r = r[:5]
+		}
+		return r, true
+	}
+	u, ok1 := top(a.PorUsuario, "user")
+	s, ok2 := top(a.PorSite, "host")
+	if !ok1 || !ok2 {
+		return nil
+	}
+	return map[string]any{"usuarios": u, "sites": s}
 }
 
 // alertas do IDS na hora (eve.json de hoje ou de ontem, conforme a hora)
@@ -225,7 +267,8 @@ func relatorioHoras(ctx context.Context) (any, error) {
 	if _, err := os.Stat(marca); err != nil {
 		quantas = 24 // primeira vez: um dia de histórico para os gráficos já nascerem com dados
 	}
-	ultima := time.Now().Truncate(time.Hour).Add(-time.Hour) // última hora COMPLETA
+	quantas++                                // + a hora em andamento
+	ultima := time.Now().Truncate(time.Hour) // hora em andamento (parcial)
 	var horas []time.Time
 	for i := quantas - 1; i >= 0; i-- {
 		horas = append(horas, ultima.Add(-time.Duration(i)*time.Hour))

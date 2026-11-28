@@ -5,6 +5,7 @@ package coleta
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // No Linux não há Defender nem Windows Update; atualizações de pacotes entram na E4.
@@ -46,4 +47,10 @@ func UltimoRegistro(string) uint64 { return 0 }
 
 func AplicarCorrecao(context.Context, string, string, bool) (bool, string) {
 	return false, errSoWindows.Error()
+}
+
+func EventoRecenteCom(string, string, string, string, string, time.Duration) map[string]string { return nil }
+
+func ExecutarConsultaEstacao(context.Context, ConsultaEstacao) (map[string]any, error) {
+	return nil, errSoWindows
 }

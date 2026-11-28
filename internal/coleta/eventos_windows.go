@@ -3,10 +3,13 @@
 package coleta
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -207,4 +210,104 @@ func UltimoRegistro(canal string) uint64 {
 		return 0
 	}
 	return ev.Registro
+}
+
+// EventoRecenteCom: o evento mais recente do canal (IDs informados, últimos `janela`) cujo campo
+// contém o texto (sem diferenciar maiúsculas), ignorando os do próprio agente (Image = ignorar).
+// Usado para achar o programa que mexeu numa isca.
+func EventoRecenteCom(canal, ids, campo, contem, ignorar string, janela time.Duration) map[string]string {
+	c, _ := windows.UTF16PtrFromString(canal)
+	q, _ := windows.UTF16PtrFromString(fmt.Sprintf("*[System[(%s) and TimeCreated[timediff(@SystemTime) <= %d]]]", ids, janela.Milliseconds()))
+	const reverso = 0x200
+	h, _, _ := procEvtQuery.Call(0, uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(q)), evtQueryChannelPath|reverso)
+	if h == 0 {
+		return nil
+	}
+	defer procEvtClose.Call(h)
+	alvo := strings.ToLower(contem)
+	handles := make([]uintptr, 32)
+	vistos := 0
+	for vistos < 500 {
+		var lidos uint32
+		if ok, _, _ := procEvtNext.Call(h, uintptr(len(handles)), uintptr(unsafe.Pointer(&handles[0])), 1000, 0, uintptr(unsafe.Pointer(&lidos))); ok == 0 || lidos == 0 {
+			return nil
+		}
+		var achado map[string]string
+		for _, eh := range handles[:lidos] {
+			if achado == nil {
+				if ev, err := renderizar(eh, "", nil); err == nil && strings.Contains(strings.ToLower(ev.Dados[campo]), alvo) &&
+					(ignorar == "" || !strings.EqualFold(ev.Dados["Image"], ignorar)) {
+					achado = ev.Dados
+				}
+			}
+			procEvtClose.Call(eh)
+		}
+		if achado != nil {
+			return achado
+		}
+		vistos += int(lidos)
+	}
+	return nil
+}
+
+const canalSysmon = "Microsoft-Windows-Sysmon/Operational"
+
+// ExecutarConsultaEstacao procura no log do Sysmon (DNS = 22, conexão = 3) da janela pedida
+func ExecutarConsultaEstacao(ctx context.Context, c ConsultaEstacao) (map[string]any, error) {
+	if err := c.Validar(); err != nil {
+		return nil, err
+	}
+	desde, _ := time.Parse(time.RFC3339, c.Desde)
+	ate, _ := time.Parse(time.RFC3339, c.Ate)
+	ch, _ := windows.UTF16PtrFromString(canalSysmon)
+	q, _ := windows.UTF16PtrFromString(fmt.Sprintf("*[System[(EventID=22 or EventID=3) and TimeCreated[@SystemTime>='%s' and @SystemTime<='%s']]]",
+		desde.UTC().Format("2006-01-02T15:04:05.000Z"), ate.UTC().Format("2006-01-02T15:04:05.000Z")))
+	h, _, err := procEvtQuery.Call(0, uintptr(unsafe.Pointer(ch)), uintptr(unsafe.Pointer(q)), evtQueryChannelPath|evtQueryForwardDirection)
+	if h == 0 {
+		if errors.Is(err, errChannelNotFound) {
+			return nil, fmt.Errorf("Sysmon não instalado nesta estação (ligue o EDR)")
+		}
+		return nil, fmt.Errorf("EvtQuery: %v", err)
+	}
+	defer procEvtClose.Call(h)
+	var casados []map[string]string
+	lidos := 0
+	handles := make([]uintptr, 64)
+	for lidos < 200000 && ctx.Err() == nil {
+		var n uint32
+		if ok, _, _ := procEvtNext.Call(h, uintptr(len(handles)), uintptr(unsafe.Pointer(&handles[0])), 2000, 0, uintptr(unsafe.Pointer(&n))); ok == 0 || n == 0 {
+			break
+		}
+		for _, eh := range handles[:n] {
+			if ev, err := renderizar(eh, "", nil); err == nil {
+				if ok, _ := c.casa(ev.Dados); ok {
+					casados = append(casados, ev.Dados)
+				}
+			}
+			procEvtClose.Call(eh)
+		}
+		lidos += int(n)
+	}
+	// o log do Sysmon é circular: o evento mais antigo diz até onde dá para olhar
+	return map[string]any{"programas": agregarConsulta(c, casados), "eventosLidos": lidos, "maisAntigo": maisAntigo(canalSysmon)}, nil
+}
+
+func maisAntigo(canal string) string {
+	c, _ := windows.UTF16PtrFromString(canal)
+	q, _ := windows.UTF16PtrFromString("*")
+	h, _, _ := procEvtQuery.Call(0, uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(q)), evtQueryChannelPath|evtQueryForwardDirection)
+	if h == 0 {
+		return ""
+	}
+	defer procEvtClose.Call(h)
+	handles := make([]uintptr, 1)
+	var n uint32
+	if ok, _, _ := procEvtNext.Call(h, 1, uintptr(unsafe.Pointer(&handles[0])), 1000, 0, uintptr(unsafe.Pointer(&n))); ok == 0 || n == 0 {
+		return ""
+	}
+	defer procEvtClose.Call(handles[0])
+	if ev, err := renderizar(handles[0], "", map[string]bool{}); err == nil {
+		return ev.Em
+	}
+	return ""
 }

@@ -93,8 +93,18 @@ func TestRecusas(t *testing.T) {
 	for i, f := range ruins {
 		p := plano()
 		f(p)
-		if _, err := Verificar(assinar(t, priv, map[string]any{"versao": 1, "firewall": p}, true), pub); err == nil {
-			t.Errorf("plano ruim %d aceito", i)
+		c, err := Verificar(assinar(t, priv, map[string]any{"versao": 1, "firewall": p}, true), pub)
+		if err != nil || c.Firewall != nil || c.Aviso == "" {
+			t.Errorf("plano ruim %d: devia ser descartado sem recusar o conteúdo (%v)", i, err)
 		}
+	}
+}
+
+// o plano do firewall traz caminhos Linux; um agente no Windows não pode recusar o conteúdo por isso
+func TestPlanoComCaminhoLinuxValeEmQualquerSO(t *testing.T) {
+	p := plano()
+	p.Categorias = "/usr/local/etc/e2guardian/lists/blacklists"
+	if err := p.Validar(); err != nil {
+		t.Fatal(err)
 	}
 }

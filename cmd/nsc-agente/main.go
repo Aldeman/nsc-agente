@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"nscontrol.com.br/agente/internal/ajuda"
 	"nscontrol.com.br/agente/internal/atualizacao"
 	"nscontrol.com.br/agente/internal/cliente"
 	"nscontrol.com.br/agente/internal/coleta"
@@ -123,6 +124,8 @@ func rodar(cmd string, args []string, central, pasta string) error {
 		if err := servico.Desinstalar(); err != nil {
 			return err
 		}
+		edr.RemoverIscas(edr.CarregarIscas(pasta)) // arquivos-isca intactos nas pastas dos usuários
+		ajuda.RemoverAtalho()
 		return os.RemoveAll(pasta)
 	}
 

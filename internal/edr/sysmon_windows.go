@@ -160,6 +160,7 @@ func AtivarSysmon(ctx context.Context, pasta string) (string, error) {
 	if err := os.WriteFile(cfg, configSysmon(), 0o600); err != nil {
 		return "", err
 	}
+	defer ajustarLog(ctx)
 	switch SituacaoSysmon(pasta) {
 	case "outro":
 		return "Sysmon já instalado por terceiros: mantida a configuração existente; o agente usa os eventos dele", nil
@@ -211,4 +212,10 @@ func ConfigDesatualizada(pasta string) bool {
 	}
 	atual, _ := os.ReadFile(marcador(pasta))
 	return strings.TrimSpace(string(atual)) != hashConfig()
+}
+
+// ajustarLog: log do Sysmon com 256 MB (o padrão de 64 MB guarda poucas horas de DNS de uma estação
+// movimentada, e a Busca do Central olha até 7 dias para trás)
+func ajustarLog(ctx context.Context) {
+	_, _ = rodar(ctx, time.Minute, "wevtutil.exe", "sl", "Microsoft-Windows-Sysmon/Operational", "/ms:268435456")
 }

@@ -61,6 +61,23 @@ type ParamsEncerrar struct {
 // caminho absoluto do Windows (C:\...) sem nada estranho
 var reImagem = regexp.MustCompile(`^[A-Za-z]:\\[^<>"|?*\x00-\x1f]{1,1000}$`)
 
+// firewall.isolar / firewall.liberar / firewall.identidades (só no conector de firewall)
+type ParamsIsolarIP struct {
+	IP      string `json:"ip"`
+	Minutos int    `json:"minutos"`
+	Motivo  string `json:"motivo"`
+}
+
+type ParamsLiberarIP struct {
+	IP string `json:"ip"`
+}
+
+type ParamsIdentidades struct {
+	Itens []coleta.IdentidadeIP `json:"itens"`
+}
+
+var reMotivo = regexp.MustCompile(`^[^\x00-\x1f]{0,200}$`)
+
 type ParamsCorrecao struct {
 	Correcao string `json:"correcao"`
 	Desfazer bool   `json:"desfazer"`
@@ -178,6 +195,26 @@ func Verificar(a Assinado, chave ed25519.PublicKey, estacao string, agora time.T
 	case "firewall.consulta":
 		var p coleta.Consulta
 		if err := estrito(c.Params, &p); err != nil || p.Validar() != nil {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "estacao.consulta":
+		var p coleta.ConsultaEstacao
+		if err := estrito(c.Params, &p); err != nil || p.Validar() != nil {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "firewall.isolar":
+		var p ParamsIsolarIP
+		if err := estrito(c.Params, &p); err != nil || !coleta.IPPrivado(p.IP) || p.Minutos < 5 || p.Minutos > 7*24*60 || !reMotivo.MatchString(p.Motivo) {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "firewall.liberar":
+		var p ParamsLiberarIP
+		if err := estrito(c.Params, &p); err != nil || !coleta.IPPrivado(p.IP) {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "firewall.identidades":
+		var p ParamsIdentidades
+		if err := estrito(c.Params, &p); err != nil || coleta.ValidarIdentidades(p.Itens) != nil {
 			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
 		}
 	case "correcao.aplicar":

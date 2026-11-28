@@ -2,7 +2,7 @@ package coleta
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -18,6 +18,12 @@ type PlanoFirewall struct {
 		// Campos: por rota, o que mandar ao Central (true = tudo; objeto = só estas chaves; listas
 		// aplicam a máscara a cada item). Rota sem máscara vai inteira.
 		Campos map[string]any `json:"campos"`
+		// Escrita: as ÚNICAS rotas em que o agente grava (isolar/liberar estação e identidades),
+		// com método e corpo fixos no código (comandos firewall.isolar/liberar/identidades)
+		Escrita struct {
+			Isolamentos string `json:"isolamentos"`
+			Identidades string `json:"identidades"`
+		} `json:"escrita"`
 	} `json:"api"`
 	Loki struct {
 		Base      string `json:"base"` // ex.: http://127.0.0.1:PORTA/loki/api/v1/
@@ -27,6 +33,12 @@ type PlanoFirewall struct {
 			BytesSite    string `json:"bytesSite"`
 			BytesUsuario string `json:"bytesUsuario"`
 		} `json:"relatorio"`
+		// Agora: quem e o que mais trafegou nos últimos minutos (cards "Top usuário/site" da tela Rede);
+		// opcional — plano sem estas consultas não manda o "agora"
+		Agora struct {
+			PorUsuario string `json:"porUsuario"`
+			PorSite    string `json:"porSite"`
+		} `json:"agora"`
 		// Seletores: por campo da consulta (ip, usuario, dominio); {termo} = termo validado,
 		// {termo_re} = termo como expressão regular literal dentro de "..."
 		Seletores map[string]string `json:"seletores"`
@@ -67,10 +79,20 @@ func (p *PlanoFirewall) Validar() error {
 			return fmt.Errorf("plano do firewall: rota inválida %q", r)
 		}
 	}
+	for _, r := range []string{p.API.Escrita.Isolamentos, p.API.Escrita.Identidades} {
+		if r != "" && (!reRota.MatchString(r) || strings.Contains(r, "//")) {
+			return fmt.Errorf("plano do firewall: rota de escrita inválida %q", r)
+		}
+	}
 	consultas := []string{p.Loki.Relatorio.PorSite, p.Loki.Relatorio.PorUsuario, p.Loki.Relatorio.BytesSite,
 		p.Loki.Relatorio.BytesUsuario, p.Loki.Consulta.PorSite, p.Loki.Consulta.Bytes, p.Loki.Consulta.Quem}
 	for _, s := range p.Loki.Seletores {
 		consultas = append(consultas, s)
+	}
+	for _, q := range []string{p.Loki.Agora.PorUsuario, p.Loki.Agora.PorSite} {
+		if len(q) > 2000 {
+			return fmt.Errorf("plano do firewall: consulta do Loki grande demais")
+		}
 	}
 	for _, q := range consultas {
 		if q == "" || len(q) > 2000 {
@@ -88,7 +110,9 @@ func (p *PlanoFirewall) Validar() error {
 			return fmt.Errorf("plano do firewall: coluna inválida")
 		}
 	}
-	if p.Categorias != "" && (!filepath.IsAbs(p.Categorias) || filepath.Clean(p.Categorias) != p.Categorias || strings.Contains(p.Categorias, "..")) {
+	// caminho do firewall (Linux): validado com regras de caminho Unix também quando o agente roda no
+	// Windows (filepath.IsAbs("/usr/...") é falso no Windows e o conteúdo inteiro era recusado)
+	if p.Categorias != "" && (!strings.HasPrefix(p.Categorias, "/") || path.Clean(p.Categorias) != p.Categorias || strings.Contains(p.Categorias, "..")) {
 		return fmt.Errorf("plano do firewall: pasta de categorias inválida")
 	}
 	return nil

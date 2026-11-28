@@ -65,7 +65,7 @@ func TestMotor(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NovoMotor(rs)
-	if q := m.ConsultaIDs("Security"); q != "EventID=1102 or EventID=4720 or EventID=4732" {
+	if q := m.ConsultaIDs("Security"); q != "EventID=1102 or EventID=4625 or EventID=4720 or EventID=4732" {
 		t.Error(q)
 	}
 	if q := m.ConsultaIDs(CanalSysmon); !strings.Contains(q, "EventID=1 ") || !strings.Contains(q, "EventID=25") {
@@ -93,5 +93,29 @@ func TestMotor(t *testing.T) {
 	}
 	if m.Avaliar(CanalSysmon, 3, ev, agora.Add(time.Hour)) != nil {
 		t.Error("evento 3 não é process_creation")
+	}
+}
+
+func TestSenhasErradas(t *testing.T) {
+	var c ContadorFalhas
+	agora := time.Now()
+	for i := 0; i < 14; i++ {
+		if c.Registrar(map[string]string{"TargetUserName": "ana", "IpAddress": "10.0.0.9"}, agora.Add(time.Duration(i)*time.Second)) != nil {
+			t.Fatal("14 ainda não alerta")
+		}
+	}
+	a := c.Registrar(map[string]string{"TargetUserName": "joao", "IpAddress": "10.0.0.9"}, agora.Add(20*time.Second))
+	if a == nil || a["regra"] != "nsc-senhas-erradas" || !strings.Contains(a["TargetUserName"], "ana (14)") || !strings.Contains(a["IpAddress"], "10.0.0.9 (15)") {
+		t.Fatalf("%v", a)
+	}
+	if c.Registrar(map[string]string{}, agora.Add(time.Minute)) != nil {
+		t.Error("silêncio de 30 min")
+	}
+	// falhas espaçadas (fora da janela de 10 min) não somam
+	var d ContadorFalhas
+	for i := 0; i < 30; i++ {
+		if d.Registrar(map[string]string{}, agora.Add(time.Duration(i)*time.Hour)) != nil {
+			t.Fatal("falhas espaçadas não podem alertar")
+		}
 	}
 }

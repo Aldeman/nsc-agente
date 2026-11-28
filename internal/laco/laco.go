@@ -12,11 +12,14 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"nscontrol.com.br/agente/internal/ajuda"
 	"nscontrol.com.br/agente/internal/atualizacao"
 	"nscontrol.com.br/agente/internal/cliente"
 	"nscontrol.com.br/agente/internal/coleta"
@@ -70,6 +73,7 @@ type Agente struct {
 	sysmonEm   time.Time   // última conferência do Sysmon (instalar/atualizar configuração)
 	sysmonJa   atomic.Bool // conteúdo novo com outra configuração do Sysmon: conferir sem esperar 6 h
 	conteudo   atomic.Pointer[conteudo.Conteudo]
+	falhas     edr.ContadorFalhas // senhas erradas em sequência (4625)
 }
 
 // variação aleatória (±frac) para 200 máquinas ligadas às 8h não baterem no Central juntas
@@ -120,6 +124,18 @@ func (a *Agente) Executar(ctx context.Context) error {
 	a.fila = fila
 	go a.trabalhador(ctx, fila)
 	go a.vigiarEventos(ctx)
+	go a.vigiarIscas(ctx)
+	if runtime.GOOS == "windows" {
+		// botão "Pedir ajuda ao suporte" (formulário em 127.0.0.1 + atalho no menu Iniciar)
+		aj := ajuda.Novo(func(c context.Context, msg, contato string) error {
+			return a.Cliente.Post("/v1/ajuda", map[string]any{"mensagem": msg, "contato": contato, "usuario": usuarioLogado(), "retrato": coleta.RetratoAjuda(c)}, nil)
+		})
+		if err := aj.Escutar(ctx); err != nil {
+			a.diag.erro("pedir ajuda: %v", err)
+		} else if err := ajuda.CriarAtalho(a.Exe); err != nil {
+			a.diag.erro("atalho do pedir ajuda: %v", err)
+		}
+	}
 	proxima := map[string]time.Time{}
 	for _, c := range coletores {
 		proxima[c.Tipo] = time.Now()
@@ -278,6 +294,11 @@ func (a *Agente) fazerCheckin() {
 			Hash  string              `json:"hash"`
 			Itens []estado.ExcecaoEDR `json:"itens"`
 		} `json:"edrExcecoes"`
+		// Monitoramento da rede (só firewall): equipamentos que este agente checa a cada minuto
+		Monitor *struct {
+			Hash  string               `json:"hash"`
+			Alvos []coleta.AlvoMonitor `json:"alvos"`
+		} `json:"monitor"`
 	}
 	hashConteudo := ""
 	if c := a.conteudo.Load(); c != nil {
@@ -286,6 +307,9 @@ func (a *Agente) fazerCheckin() {
 	corpo := map[string]any{
 		"agenteVersao": a.Versao, "usuarioLogado": usuarioLogado(), "hashes": hashes, "diagnostico": a.diag.resumo(),
 		"conteudoHash": hashConteudo,
+	}
+	if runtime.GOOS == "linux" {
+		corpo["monitorHash"] = coleta.HashMonitor() // o Central só manda a lista a firewall
 	}
 	if m := coleta.ModoUSB(); m != "" {
 		corpo["usb"] = m // o Central compara com a política e manda usb.politica se for diferente
@@ -326,6 +350,10 @@ func (a *Agente) fazerCheckin() {
 		}
 		log.Printf("EDR: %d exceção(ões) recebida(s) do Central", len(x.Itens))
 	}
+	if m := resp.Monitor; m != nil {
+		n := coleta.DefinirAlvosMonitor(m.Hash, m.Alvos)
+		log.Printf("monitoramento da rede: %d equipamento(s) a checar", n)
+	}
 	for _, c := range resp.Comandos {
 		a.executarComando(c)
 	}
@@ -349,6 +377,9 @@ func (a *Agente) receberConteudo(s conteudo.Assinado) {
 	if err != nil {
 		a.diag.erro("conteúdo recusado: %v", err)
 		return
+	}
+	if c.Aviso != "" {
+		a.diag.erro("conteúdo: parte descartada: %s", c.Aviso)
 	}
 	if !a.aplicarConteudo(c) {
 		return
@@ -496,6 +527,57 @@ func (a *Agente) executarComando(s comandos.Assinado) {
 				return
 			}
 			// o resultado vai por rota própria (o resultado do comando é só texto curto)
+			if err := a.Cliente.Post("/v1/consultas/"+c.ID, map[string]any{"resultado": r}, nil); err != nil {
+				a.responder(c.ID, false, "enviar resultado: "+err.Error())
+				return
+			}
+			a.responder(c.ID, true, "consulta concluída")
+		}()
+	case "firewall.isolar":
+		var p comandos.ParamsIsolarIP
+		_ = json.Unmarshal(c.Params, &p)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			// a estação isolada continua falando com o Central (o agente dela recebe o "liberar")
+			var lib []string
+			if ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", a.Cliente.Host()); err == nil {
+				for _, ip := range ips {
+					lib = append(lib, ip.String())
+				}
+			}
+			saida, err := coleta.GravarLocal(ctx, "isolamentos", "POST", "", map[string]any{"ip": p.IP, "minutos": p.Minutos, "motivo": p.Motivo, "liberar": lib})
+			a.responderErr(c.ID, "estação "+p.IP+" isolada no firewall; "+saida, err)
+		}()
+	case "firewall.liberar":
+		var p comandos.ParamsLiberarIP
+		_ = json.Unmarshal(c.Params, &p)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			saida, err := coleta.GravarLocal(ctx, "isolamentos", "DELETE", "/"+p.IP, nil)
+			a.responderErr(c.ID, "estação "+p.IP+" liberada no firewall; "+saida, err)
+		}()
+	case "firewall.identidades":
+		var p comandos.ParamsIdentidades
+		_ = json.Unmarshal(c.Params, &p)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			saida, err := coleta.GravarLocal(ctx, "identidades", "POST", "", map[string]any{"itens": p.Itens})
+			a.responderErr(c.ID, saida, err)
+		}()
+	case "estacao.consulta":
+		var p coleta.ConsultaEstacao
+		_ = json.Unmarshal(c.Params, &p)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			r, err := coleta.ExecutarConsultaEstacao(ctx, p)
+			if err != nil {
+				a.responder(c.ID, false, err.Error())
+				return
+			}
 			if err := a.Cliente.Post("/v1/consultas/"+c.ID, map[string]any{"resultado": r}, nil); err != nil {
 				a.responder(c.ID, false, "enviar resultado: "+err.Error())
 				return
@@ -727,6 +809,14 @@ func (a *Agente) vigiarEDR() {
 		}
 		agora := time.Now()
 		evs, maior, err := coleta.LerCanal(canal, "edr", motor.ConsultaIDs(canal), desde, false, nil, func(ev *coleta.Evento) bool {
+			if canal == "Security" && ev.EventoID == 4625 {
+				if x := a.falhas.Registrar(ev.Dados, agora); x != nil {
+					ev.Dados = x
+					ev.Registro = uint64(i)<<48 | ev.Registro
+					return true
+				}
+				return false
+			}
 			alerta := motor.Avaliar(canal, ev.EventoID, ev.Dados, agora)
 			if alerta == nil {
 				return false
@@ -751,6 +841,83 @@ func (a *Agente) vigiarEDR() {
 		}
 		for _, e := range evs {
 			log.Printf("EDR: %s (%s)", e.Dados["titulo"], e.Dados["nivel"])
+		}
+	}
+}
+
+// vigiarIscas: com o EDR ligado, mantém os arquivos-isca e confere a cada 5 s (hash completo a cada
+// minuto). Isca mexida = alerta crítico (o Central isola a estação se a empresa pediu isolamento
+// automático). EDR desligado = iscas removidas.
+func (a *Agente) vigiarIscas(ctx context.Context) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	plantadas := edr.CarregarIscas(a.Estado.Pasta)
+	var cfgAtual string
+	var plantioEm time.Time
+	var pendentes []coleta.Evento
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for n := 0; ; n++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		c := a.conteudo.Load()
+		if !a.Estado.EDRLigado() || c == nil || c.EDR.Iscas == nil {
+			if len(plantadas) > 0 {
+				edr.RemoverIscas(plantadas)
+				plantadas, cfgAtual = nil, ""
+				_ = edr.GuardarIscas(a.Estado.Pasta, nil)
+				log.Printf("iscas: removidas (EDR desligado)")
+			}
+			continue
+		}
+		cfg, _ := json.Marshal(c.EDR.Iscas)
+		if string(cfg) != cfgAtual || time.Since(plantioEm) > 30*time.Minute {
+			novas, erros := edr.PlantarIscas(c.EDR.Iscas, plantadas)
+			for i, err := range erros {
+				if i < 3 {
+					a.diag.erro("%v", err)
+				}
+			}
+			if len(novas) != len(plantadas) || string(cfg) != cfgAtual {
+				log.Printf("iscas: %d arquivo(s) vigiado(s)", len(novas))
+			}
+			plantadas, cfgAtual, plantioEm = novas, string(cfg), time.Now()
+			_ = edr.GuardarIscas(a.Estado.Pasta, plantadas)
+		}
+		if ms := edr.ConferirIscas(plantadas, n%12 == 0); len(ms) > 0 {
+			mexidas := map[string]bool{}
+			for i, m := range ms {
+				mexidas[m.Isca.Caminho] = true
+				d := edr.AlertaIsca(m)
+				// quem mexeu: o Sysmon registra a criação de arquivo com o nome da isca (cópia criptografada)
+				base := strings.TrimSuffix(filepath.Base(m.Isca.Caminho), filepath.Ext(m.Isca.Caminho))
+				if p := coleta.EventoRecenteCom(edr.CanalSysmon, "EventID=11", "TargetFilename", base, a.Exe, 10*time.Minute); p != nil {
+					for _, k := range []string{"Image", "User", "ProcessId"} {
+						if p[k] != "" {
+							d[k] = p[k]
+						}
+					}
+				}
+				agora := time.Now()
+				pendentes = append(pendentes, coleta.Evento{Origem: "edr", Registro: 7<<48 | uint64(agora.UnixMilli()+int64(i))&(1<<48-1),
+					Em: agora.Format(time.RFC3339), Dados: d})
+				log.Printf("EDR: isca %s %s", m.Isca.Caminho, m.Acao)
+			}
+			var resto []edr.Isca
+			for _, i := range plantadas {
+				if !mexidas[i.Caminho] {
+					resto = append(resto, i)
+				}
+			}
+			plantadas = resto // a mexida sai da lista (não alerta de novo); a apagada é recriada no próximo plantio
+			_ = edr.GuardarIscas(a.Estado.Pasta, plantadas)
+		}
+		if len(pendentes) > 0 && !a.tratarErro("envio de alerta de isca", a.Cliente.Post("/v1/eventos", map[string]any{"eventos": pendentes}, nil)) {
+			pendentes = nil
 		}
 	}
 }

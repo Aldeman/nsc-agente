@@ -41,6 +41,10 @@ func TestVerificar(t *testing.T) {
 		base("estacao.isolar", nil),
 		base("correcao.aplicar", map[string]any{"correcao": "firewall", "desfazer": true}),
 		base("estacao.liberar", map[string]any{}),
+		base("firewall.isolar", map[string]any{"ip": "192.168.0.10", "minutos": 1440, "motivo": "ransomware"}),
+		base("firewall.liberar", map[string]any{"ip": "10.1.2.3"}),
+		base("firewall.identidades", map[string]any{"itens": []map[string]string{{"ip": "172.16.0.5", "usuario": `EMPRESA\ana`, "estacao": "PC-01"}}}),
+		base("estacao.consulta", map[string]any{"campo": "dominio", "termo": "anydesk.com", "desde": agora.Add(-time.Hour).Format(time.RFC3339), "ate": agora.Format(time.RFC3339), "limite": 50}),
 	} {
 		if _, err := Verificar(assinar(priv, ok), pub, "e1", agora, nunca); err != nil {
 			t.Errorf("%v: %v", ok["tipo"], err)
@@ -59,6 +63,9 @@ func TestVerificar(t *testing.T) {
 		"tipo fora da lista":     {a: assinar(priv, base("executar", map[string]string{"cmd": "whoami"})), erro: "desconhecido"},
 		"parâmetro a mais":       {a: assinar(priv, base("defender.scan", map[string]string{"tipo": "rapido", "caminho": `C:\`})), erro: "parâmetros"},
 		"scan inválido":          {a: assinar(priv, base("defender.scan", map[string]string{"tipo": "tudo"})), erro: "parâmetros"},
+		"isolar IP público":      {a: assinar(priv, base("firewall.isolar", map[string]any{"ip": "8.8.8.8", "minutos": 60, "motivo": ""})), erro: "parâmetros"},
+		"isolar prazo enorme":    {a: assinar(priv, base("firewall.isolar", map[string]any{"ip": "10.0.0.1", "minutos": 999999, "motivo": ""})), erro: "parâmetros"},
+		"identidade da internet": {a: assinar(priv, base("firewall.identidades", map[string]any{"itens": []map[string]string{{"ip": "1.1.1.1", "usuario": "x"}}})), erro: "parâmetros"},
 		"coleta inválida":        {a: assinar(priv, base("coletar.agora", map[string]string{"tipo": "senhas"})), erro: "parâmetros"},
 		"programa fora":          {a: assinar(priv, base("programa.atualizar", map[string]string{"item": "virus", "versao": "1.0"})), erro: "parâmetros"},
 		"versão com caminho":     {a: assinar(priv, base("programa.atualizar", map[string]string{"item": "7zip", "versao": "../../x"})), erro: "parâmetros"},

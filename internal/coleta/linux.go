@@ -173,3 +173,6 @@ func postura(context.Context) (any, error) {
 	return posturaLinux{SO: map[string]string{"nome": r["PRETTY_NAME"], "id": r["ID"], "versao": r["VERSION_ID"]},
 		RebootPendente: err == nil, UltimoBoot: ultimoBoot()}, nil
 }
+
+// RetratoAjuda: no Linux ainda não há botão de ajuda
+func RetratoAjuda(context.Context) map[string]any { h, _ := os.Hostname(); return map[string]any{"hostname": h} }

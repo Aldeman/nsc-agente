@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -93,7 +94,40 @@ func firewall(ctx context.Context) (any, error) {
 	if vz := vizinhos(ctx); vz != nil {
 		r["rede_local"] = vz
 	}
+	if l := interfacesRede(); len(l) > 0 {
+		r["interfaces"] = l
+	}
+	if a := proxyAgora(ctx, p); a != nil {
+		r["agora"] = a
+	}
 	return r, nil
+}
+
+// interfacesRede: contadores de bytes de cada interface (kernel, só leitura) para o Monitoramento da
+// Rede do Central, que calcula os Mbps pela diferença entre um minuto e o seguinte
+func interfacesRede() []map[string]any {
+	l, err := os.ReadDir("/sys/class/net")
+	if err != nil {
+		return nil
+	}
+	ler := func(n, arq string) string {
+		b, _ := os.ReadFile(filepath.Join("/sys/class/net", n, arq))
+		return strings.TrimSpace(string(b))
+	}
+	var r []map[string]any
+	for _, e := range l {
+		n := e.Name()
+		if n == "lo" || strings.HasPrefix(n, "ifb") || len(r) >= 40 {
+			continue
+		}
+		rx, err1 := strconv.ParseUint(ler(n, "statistics/rx_bytes"), 10, 64)
+		tx, err2 := strconv.ParseUint(ler(n, "statistics/tx_bytes"), 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		r = append(r, map[string]any{"nome": n, "rx": rx, "tx": tx, "estado": ler(n, "operstate")})
+	}
+	return r
 }
 
 // vizinhos lê a tabela de vizinhos do kernel (só leitura) e junta o nome do aparelho pelo DHCP
@@ -156,4 +190,41 @@ func nomesDHCP() map[string]string {
 		}
 	}
 	return m
+}
+
+// GravarLocal: POST/DELETE numa rota de escrita do plano (isolamento e identidades). Só estas: o
+// comando decide a rota; o corpo é montado pelo laço com campos validados.
+func GravarLocal(ctx context.Context, qual, metodo, sufixo string, corpo any) (string, error) {
+	p, err := planoFirewall()
+	if err != nil {
+		return "", err
+	}
+	rota := map[string]string{"isolamentos": p.API.Escrita.Isolamentos, "identidades": p.API.Escrita.Identidades}[qual]
+	if rota == "" {
+		return "", fmt.Errorf("o plano do Central não traz a rota de %s", qual)
+	}
+	if metodo != http.MethodPost && metodo != http.MethodDelete {
+		return "", fmt.Errorf("método não permitido")
+	}
+	var b []byte
+	if corpo != nil {
+		b, _ = json.Marshal(corpo)
+	}
+	req, _ := http.NewRequestWithContext(ctx, metodo, p.API.Base+rota+sufixo, strings.NewReader(string(b)))
+	req.Header.Set("Authorization", "Bearer "+tokenFirewall())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := clienteLocal.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	r, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, limitar(string(r), 300))
+	}
+	// NSControl sem a rota responde a página da tela (HTML) com 200: não é sucesso
+	if !strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		return "", fmt.Errorf("este NSControl não tem a rota %s (atualize para a versão 4.0.110 ou mais nova)", rota)
+	}
+	return limitar(string(r), 500), nil
 }

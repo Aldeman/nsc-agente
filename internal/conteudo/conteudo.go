@@ -34,10 +34,12 @@ type Conteudo struct {
 	EDR    struct {
 		Regras map[string]string `json:"regras"` // nome do arquivo → YAML Sigma
 		Sysmon string            `json:"sysmon"` // configuração XML do Sysmon
+		Iscas  *edr.ConfigIscas  `json:"iscas"`  // arquivos-isca contra ransomware
 	} `json:"edr"`
 	Firewall *coleta.PlanoFirewall `json:"firewall"`
 
-	hash string
+	Aviso string `json:"-"` // parte descartada na verificação (o resto vale)
+	hash  string
 }
 
 // Hash: SHA-256 do corpo (é o que o agente informa no check-in para o Central saber se precisa mandar)
@@ -60,9 +62,15 @@ func Verificar(a Assinado, chave ed25519.PublicKey) (*Conteudo, error) {
 	if c.Versao != 1 {
 		return nil, fmt.Errorf("versão do conteúdo não suportada: %d", c.Versao)
 	}
-	if c.Firewall != nil {
-		if err := c.Firewall.Validar(); err != nil {
+	if c.EDR.Iscas != nil {
+		if err := c.EDR.Iscas.Validar(); err != nil {
 			return nil, err
+		}
+	}
+	if c.Firewall != nil {
+		// plano do firewall estranho não derruba o EDR: descarta só o plano
+		if err := c.Firewall.Validar(); err != nil {
+			c.Firewall, c.Aviso = nil, err.Error()
 		}
 	}
 	h := sha256.Sum256(corpo)

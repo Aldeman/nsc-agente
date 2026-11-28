@@ -13,7 +13,7 @@ import (
 var Canais = []string{CanalSysmon, "Security", "System"}
 
 // eventos de serviço que as regras usam (a consulta ao log já filtra por eles)
-var idsServico = map[string][]int{"Security": {1102, 4720, 4732}, "System": {7045}}
+var idsServico = map[string][]int{"Security": {1102, 4625, 4720, 4732}, "System": {7045}}
 
 var pesoNivel = map[string]int{"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
@@ -134,4 +134,56 @@ func contem(l []int, x int) bool {
 		}
 	}
 	return false
+}
+
+// Senhas erradas em sequência (4625): não é regra Sigma (precisa contar), fica aqui. 15 falhas em
+// 10 min = alerta (força bruta ou senha vazada sendo testada); depois, silêncio de 30 min.
+type ContadorFalhas struct {
+	mu     sync.Mutex
+	tempos []time.Time
+	contas map[string]int
+	origem map[string]int
+	ultimo time.Time
+}
+
+func (c *ContadorFalhas) Registrar(dados map[string]string, agora time.Time) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.contas == nil {
+		c.contas, c.origem = map[string]int{}, map[string]int{}
+	}
+	corte := agora.Add(-10 * time.Minute)
+	i := 0
+	for i < len(c.tempos) && c.tempos[i].Before(corte) {
+		i++
+	}
+	c.tempos = append(c.tempos[i:], agora)
+	if i > 0 && len(c.tempos) == 1 {
+		c.contas, c.origem = map[string]int{}, map[string]int{}
+	}
+	if u := dados["TargetUserName"]; u != "" && len(c.contas) < 50 {
+		c.contas[u]++
+	}
+	if ip := dados["IpAddress"]; ip != "" && ip != "-" && len(c.origem) < 50 {
+		c.origem[ip]++
+	}
+	if len(c.tempos) < 15 || agora.Sub(c.ultimo) < 30*time.Minute {
+		return nil
+	}
+	c.ultimo = agora
+	lista := func(m map[string]int) string {
+		var l []string
+		for k, n := range m {
+			l = append(l, fmt.Sprintf("%s (%d)", k, n))
+		}
+		sort.Strings(l)
+		if len(l) > 8 {
+			l = l[:8]
+		}
+		return strings.Join(l, ", ")
+	}
+	return map[string]string{"regra": "nsc-senhas-erradas", "nivel": "high", "canal": "Security", "tecnicas": "T1110",
+		"titulo":    "Muitas senhas erradas em sequência",
+		"descricao": fmt.Sprintf("%d tentativas de login com senha errada em 10 minutos: força bruta ou senha vazada sendo testada.", len(c.tempos)),
+		"TargetUserName": lista(c.contas), "IpAddress": lista(c.origem)}
 }

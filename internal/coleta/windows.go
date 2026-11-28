@@ -529,3 +529,41 @@ func membrosAdministradores() ([]adminLocal, error) {
 	}
 	return membros, nil
 }
+
+// RetratoAjuda: a foto da máquina que vai junto com o pedido de ajuda
+func RetratoAjuda(ctx context.Context) map[string]any {
+	r := map[string]any{}
+	if inv, err := inventario(ctx); err == nil {
+		if i, ok := inv.(Inventario); ok {
+			r["hostname"], r["discos"], r["memoriaBytes"], r["ultimoBoot"], r["rede"] = i.Hostname, i.Discos, i.Hardware.MemoriaBytes, i.UltimoBoot, i.Rede
+		}
+	}
+	var so []struct{ FreePhysicalMemory uint64 }
+	if wmi.Query("SELECT FreePhysicalMemory FROM Win32_OperatingSystem", &so) == nil && len(so) > 0 {
+		r["memoriaLivreBytes"] = so[0].FreePhysicalMemory * 1024
+	}
+	var ps []struct {
+		Name           string
+		WorkingSetSize uint64
+	}
+	if wmi.Query("SELECT Name, WorkingSetSize FROM Win32_Process", &ps) == nil {
+		por := map[string]uint64{}
+		for _, p := range ps {
+			por[p.Name] += p.WorkingSetSize
+		}
+		type pr struct {
+			Nome  string `json:"nome"`
+			Bytes uint64 `json:"bytes"`
+		}
+		var l []pr
+		for n, b := range por {
+			l = append(l, pr{n, b})
+		}
+		sort.Slice(l, func(i, j int) bool { return l[i].Bytes > l[j].Bytes })
+		if len(l) > 10 {
+			l = l[:10]
+		}
+		r["programasAbertos"] = l
+	}
+	return r
+}

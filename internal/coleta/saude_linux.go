@@ -13,7 +13,7 @@ import (
 )
 
 func coletoresSaude() []Coletor {
-	return append(append([]Coletor{{Tipo: "saude", Intervalo: time.Hour, Coletar: saude}}, coletoresFirewall()...), coletoresRelatorio()...)
+	return append(append(append([]Coletor{{Tipo: "saude", Intervalo: time.Hour, Coletar: saude}}, coletoresFirewall()...), coletoresRelatorio()...), coletoresMonitor()...)
 }
 
 func saude(ctx context.Context) (any, error) {
