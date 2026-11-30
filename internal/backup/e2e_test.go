@@ -82,6 +82,8 @@ func TestPontaAPontaComRestic(t *testing.T) {
 	dados := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dados, "contrato.txt"), []byte("conteudo-123"), 0o644)
 	_ = os.WriteFile(filepath.Join(dados, "lixo.iso"), []byte("nao-copiar"), 0o644)
+	_ = os.WriteFile(filepath.Join(dados, "!000 Contas [isca].xlsx"), []byte("isca"), 0o644)
+	g.amb.Ignorar = func() []string { return []string{filepath.Join(dados, "!000 Contas [isca].xlsx")} }
 	if err := g.Definir("h", &Plano{Ligado: true, Pastas: []string{dados}, Exclusoes: []string{"*.iso"}, Horario: "22:00", Senha: "senha-do-repositorio-bem-longa"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}

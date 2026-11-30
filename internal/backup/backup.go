@@ -117,9 +117,11 @@ type Ambiente struct {
 	Central string // https://agentes.nscontrol.com.br
 	// conexão com o Central (a do agente: mTLS com o certificado da estação)
 	Transporte http.RoundTripper
-	Baixar     func(caminho string, w io.Writer, n int64) error // GET autenticado no Central
-	SO         string                                           // runtime.GOOS (testes trocam)
-	Restic     string                                           // testes: binário já pronto (não baixa)
+	// arquivos que nunca entram no backup (as iscas do EDR: copiá-las só gasta espaço)
+	Ignorar func() []string
+	Baixar  func(caminho string, w io.Writer, n int64) error // GET autenticado no Central
+	SO      string                                           // runtime.GOOS (testes trocam)
+	Restic  string                                           // testes: binário já pronto (não baixa)
 }
 
 type situacao struct {
@@ -490,7 +492,7 @@ func (g *Gestor) Executar(ctx context.Context, origem string) Resultado {
 	if p.BandaKbps != nil && *p.BandaKbps > 0 {
 		args = append(args, "--limit-upload", strconv.Itoa(max(*p.BandaKbps/8, 8)))
 	}
-	for _, e := range append(append([]string{}, exclusoesPadrao[g.amb.SO]...), p.Exclusoes...) {
+	for _, e := range append(append(append([]string{}, exclusoesPadrao[g.amb.SO]...), p.Exclusoes...), g.ignorados()...) {
 		args = append(args, "--exclude", e)
 	}
 	args = append(args, pastas...)
@@ -536,6 +538,26 @@ func (g *Gestor) Executar(ctx context.Context, origem string) Resultado {
 		return fim(fmt.Errorf("restic saiu com código %d: %s", codigo, msg))
 	}
 	return fim(nil)
+}
+
+// nomes dos arquivos a ignorar como padrão do restic ("[" escapado, "!" inicial vira "?"; os nomes das iscas não têm * nem ?)
+func (g *Gestor) ignorados() []string {
+	if g.amb.Ignorar == nil {
+		return nil
+	}
+	visto := map[string]bool{}
+	var r []string
+	for _, c := range g.amb.Ignorar() {
+		n := strings.ReplaceAll(filepath.Base(strings.ReplaceAll(c, `\`, "/")), "[", "[[]")
+		if strings.HasPrefix(n, "!") { // no restic, "!" no começo nega o padrão ("não excluir")
+			n = "?" + n[1:]
+		}
+		if n != "" && n != "." && n != "/" && !visto[n] {
+			visto[n] = true
+			r = append(r, n)
+		}
+	}
+	return r
 }
 
 var reVersao = regexp.MustCompile(`^[0-9a-f]{8,64}$`)

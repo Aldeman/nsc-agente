@@ -127,7 +127,14 @@ func (a *Agente) Executar(ctx context.Context) error {
 	go a.trabalhador(ctx, fila)
 	go a.vigiarEventos(ctx)
 	go a.vigiarIscas(ctx)
-	a.backup = backup.Novo(backup.Ambiente{Pasta: a.Estado.Pasta, Central: a.Cliente.Base(), Transporte: a.Cliente.Transporte(), Baixar: a.Cliente.Baixar})
+	a.backup = backup.Novo(backup.Ambiente{Pasta: a.Estado.Pasta, Central: a.Cliente.Base(), Transporte: a.Cliente.Transporte(), Baixar: a.Cliente.Baixar,
+		Ignorar: func() []string {
+			var l []string
+			for _, i := range edr.CarregarIscas(a.Estado.Pasta) {
+				l = append(l, i.Caminho)
+			}
+			return l
+		}})
 	go a.vigiarBackup(ctx)
 	if runtime.GOOS == "windows" {
 		// botão "Pedir ajuda ao suporte" (formulário em 127.0.0.1 + atalho no menu Iniciar)
