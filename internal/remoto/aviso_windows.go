@@ -4,6 +4,7 @@ package remoto
 
 import (
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -31,6 +32,14 @@ var (
 	pCreateFontW          = gdi32.NewProc("CreateFontW")
 	pDrawTextW            = user32.NewProc("DrawTextW")
 	pAdjustWindowRectEx   = user32.NewProc("AdjustWindowRectEx")
+	pPostMessageW         = user32.NewProc("PostMessageW")
+	pSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
+	pCreatePopupMenu      = user32.NewProc("CreatePopupMenu")
+	pAppendMenuW          = user32.NewProc("AppendMenuW")
+	pTrackPopupMenu       = user32.NewProc("TrackPopupMenu")
+	pDestroyMenu          = user32.NewProc("DestroyMenu")
+	pGetCursorPos         = user32.NewProc("GetCursorPos")
+	pShellNotifyIconW     = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
 	pGetModuleHandleW     = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 )
 
@@ -40,6 +49,9 @@ const (
 	wsChild, wsVisible, wsTabStop            = 0x40000000, 0x10000000, 0x00010000
 	wsExTopmost, wsExAppWindow               = 0x00000008, 0x00040000
 	idBotaoEncerrar                          = 1
+	wmSize, wmApp                            = 0x0005, 0x8000
+	wmIcone, wmFechar                        = wmApp + 1, wmApp + 2 // clique no ícone; fim vindo do técnico
+	idMenuMostrar, idMenuEncerrar            = 10, 11
 	mbIconeAlerta                            = 0x30
 )
 
@@ -61,30 +73,110 @@ type mensagem struct {
 	privado        uint32
 }
 
+// ícone da área de notificação (perto do relógio): NOTIFYICONDATAW
+type iconeBandeja struct {
+	tamanho         uint32
+	hwnd            uintptr
+	id, flags, msg  uint32
+	icone           uintptr
+	dica            [128]uint16
+	estado, mascara uint32
+	info            [256]uint16
+	versao          uint32
+	tituloInfo      [64]uint16
+	flagsInfo       uint32
+	guid            [16]byte
+	iconeBalao      uintptr
+}
+
 // um aviso por processo (o auxiliar atende uma sessão só)
 var aviso struct {
-	encerrar func()
+	encerrar        func()
+	hwnd            uintptr
+	bandeja         iconeBandeja
+	avisouMinimizar bool
+	fim             chan struct{}
+}
+
+func copiar(dst []uint16, s string) {
+	u, _ := windows.UTF16FromString(s)
+	if len(u) > len(dst) {
+		u = append(u[:len(dst)-1], 0)
+	}
+	copy(dst, u)
+}
+
+func mostrarAviso(hwnd uintptr) {
+	pShowWindow.Call(hwnd, 9) // SW_RESTORE
+	pSetForegroundWindow.Call(hwnd)
+}
+
+func confirmarEncerrar(hwnd uintptr) {
+	r, _, _ := pMessageBoxW.Call(hwnd,
+		u16("Encerrar o acesso remoto agora?\n\nO técnico deixa de ver e de controlar este computador."),
+		u16("NSControl – Acesso remoto"), mbSimNao|mbIconeAlerta|mbSegundoPadrao|mbPorCima|mbFrente)
+	if r == idSim {
+		if aviso.encerrar != nil {
+			aviso.encerrar()
+		}
+		pDestroyWindow.Call(hwnd)
+	}
+}
+
+func menuBandeja(hwnd uintptr) {
+	menu, _, _ := pCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer pDestroyMenu.Call(menu)
+	pAppendMenuW.Call(menu, 0, idMenuMostrar, u16("Mostrar aviso"))
+	pAppendMenuW.Call(menu, 0, idMenuEncerrar, u16("Encerrar acesso remoto"))
+	var p struct{ x, y int32 }
+	pGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
+	pSetForegroundWindow.Call(hwnd) // sem isso o menu não fecha ao clicar fora
+	cmd, _, _ := pTrackPopupMenu.Call(menu, 0x0100|0x0002 /* TPM_RETURNCMD|TPM_RIGHTBUTTON */, uintptr(p.x), uintptr(p.y), 0, hwnd, 0)
+	pPostMessageW.Call(hwnd, 0, 0, 0)
+	switch cmd {
+	case idMenuMostrar:
+		mostrarAviso(hwnd)
+	case idMenuEncerrar:
+		confirmarEncerrar(hwnd)
+	}
 }
 
 func procAviso(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	switch msg {
 	case wmCommand:
-		if wparam&0xFFFF != idBotaoEncerrar {
-			break
+		if wparam&0xFFFF == idBotaoEncerrar {
+			confirmarEncerrar(hwnd)
+			return 0
 		}
-		fallthrough
 	case wmClose:
-		r, _, _ := pMessageBoxW.Call(hwnd,
-			u16("Encerrar o acesso remoto agora?\n\nO técnico deixa de ver e de controlar este computador."),
-			u16("NSControl – Acesso remoto"), mbSimNao|mbIconeAlerta|mbSegundoPadrao|mbPorCima)
-		if r == idSim {
-			if aviso.encerrar != nil {
-				aviso.encerrar()
-			}
-			pDestroyWindow.Call(hwnd)
+		confirmarEncerrar(hwnd) // o X sozinho não encerra: pergunta
+		return 0
+	case wmIcone:
+		switch lparam & 0xFFFF {
+		case 0x0202, 0x0203: // clique e clique duplo: volta o aviso
+			mostrarAviso(hwnd)
+		case 0x0205, 0x007B: // botão direito / WM_CONTEXTMENU
+			menuBandeja(hwnd)
 		}
-		return 0 // o X sozinho não encerra
+		return 0
+	case wmSize:
+		if wparam == 1 && !aviso.avisouMinimizar { // SIZE_MINIMIZED: lembra onde encerrar (uma vez)
+			aviso.avisouMinimizar = true
+			b := aviso.bandeja
+			b.flags = 0x10 // NIF_INFO
+			copiar(b.tituloInfo[:], "O acesso remoto continua")
+			copiar(b.info[:], "Para encerrar, clique com o botão direito no ícone da NSControl perto do relógio.")
+			b.flagsInfo = 1 // NIIF_INFO
+			pShellNotifyIconW.Call(1 /* NIM_MODIFY */, uintptr(unsafe.Pointer(&b)))
+		}
+	case wmFechar:
+		pDestroyWindow.Call(hwnd)
+		return 0
 	case wmDestroy:
+		pShellNotifyIconW.Call(2 /* NIM_DELETE */, uintptr(unsafe.Pointer(&aviso.bandeja)))
 		pPostQuitMessage.Call(0)
 		return 0
 	}
@@ -92,12 +184,26 @@ func procAviso(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	return r
 }
 
+// FecharAviso tira a janela e o ícone quando a sessão acaba pelo outro lado (sem ícone fantasma)
+func FecharAviso() {
+	if aviso.hwnd == 0 || aviso.fim == nil {
+		return
+	}
+	pPostMessageW.Call(aviso.hwnd, wmFechar, 0, 0)
+	select {
+	case <-aviso.fim:
+	case <-time.After(2 * time.Second):
+	}
+}
+
 // Avisar mostra a janela de "acesso em andamento" e só volta quando o usuário confirma o
 // encerramento (encerrar é chamado antes). Se o processo acabar antes (o técnico encerrou), a
 // janela some junto.
-func Avisar(titulo, texto string, encerrar func()) {
+func Avisar(titulo, texto, dica string, encerrar func()) {
 	runtime.LockOSThread()
 	aviso.encerrar = encerrar
+	aviso.fim = make(chan struct{})
+	defer close(aviso.fim)
 	dpi := uintptr(96)
 	if pGetDpiForSystem.Find() == nil {
 		if d, _, _ := pGetDpiForSystem.Call(); d > 0 {
@@ -150,6 +256,13 @@ func Avisar(titulo, texto string, encerrar func()) {
 	}
 	filho("STATIC", texto, 0, margem, margem, largura-2*margem, altTexto, 0)
 	filho("BUTTON", "Encerrar acesso", wsTabStop, largura-margem-botaoL, margem+altTexto+margem, botaoL, botaoA, idBotaoEncerrar)
+	aviso.hwnd = hwnd
+	// ícone perto do relógio enquanto dura: clique volta o aviso, botão direito encerra
+	b := &aviso.bandeja
+	b.tamanho = uint32(unsafe.Sizeof(*b))
+	b.hwnd, b.id, b.flags, b.msg, b.icone = hwnd, 1, 0x1|0x2|0x4 /* NIF_MESSAGE|NIF_ICON|NIF_TIP */, wmIcone, icone
+	copiar(b.dica[:], dica)
+	pShellNotifyIconW.Call(0 /* NIM_ADD */, uintptr(unsafe.Pointer(b)))
 	pShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE: não rouba o teclado do que o técnico está usando
 
 	var m mensagem

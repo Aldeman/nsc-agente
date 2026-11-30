@@ -75,8 +75,9 @@ func ExecutarAuxiliar(discar Discador, sessao, tecnico string) error {
 	defer cancel()
 	// aviso visível enquanto dura (minimizável); o botão "Encerrar acesso" pergunta antes de encerrar
 	go Avisar("NSControl – Acesso remoto em andamento",
-		fmt.Sprintf("%s está vendo e controlando este computador desde %s.\n\nVocê pode minimizar esta janela. Para encerrar o acesso, use o botão abaixo.",
+		fmt.Sprintf("%s está vendo e controlando este computador desde %s.\n\nVocê pode minimizar esta janela: o ícone da NSControl perto do relógio continua lá para encerrar o acesso.",
 			tecnico, time.Now().Format("15:04")),
+		fmt.Sprintf("Acesso remoto: %s desde %s", tecnico, time.Now().Format("15:04")),
 		func() {
 			log.Printf("sessão %s: o usuário da estação encerrou", sessao)
 			con.json(map[string]any{"tipo": "fim", "motivo": "o usuário da estação encerrou"})
@@ -85,6 +86,7 @@ func ExecutarAuxiliar(discar Discador, sessao, tecnico string) error {
 		})
 	err = Transmitir(ctx, con, &TelaGDI{}, NovaEntrada())
 	log.Printf("sessão %s: fim da transmissão: %v", sessao, err)
+	FecharAviso()
 	if err == ErrEncerrado {
 		return nil
 	}
