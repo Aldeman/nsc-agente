@@ -24,6 +24,7 @@ var caCentral []byte
 const CentralPadrao = "https://agentes.nscontrol.com.br"
 
 type Cliente struct {
+	ca    []byte
 	base  string
 	host  string
 	http  *http.Client
@@ -57,7 +58,7 @@ func NovoComCA(base string, caPEM []byte, cert *tls.Certificate) (*Cliente, erro
 	if !raizes.AppendCertsFromPEM(caPEM) {
 		return nil, fmt.Errorf("CA embutida inválida")
 	}
-	c := &Cliente{base: base, host: u.Hostname(), cert: cert}
+	c := &Cliente{ca: caPEM, base: base, host: u.Hostname(), cert: cert}
 	var discador net.Dialer
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, rede, end string) (net.Conn, error) {
@@ -99,6 +100,10 @@ func NovoComCA(base string, caPEM []byte, cert *tls.Certificate) (*Cliente, erro
 	c.http = &http.Client{Transport: tr, Timeout: 60 * time.Second}
 	return c, nil
 }
+
+// Base e CA: o backup (restic) fala com o mesmo Central e confia na mesma CA
+func (c *Cliente) Base() string { return c.base }
+func (c *Cliente) CA() []byte   { return c.ca }
 
 // Host: nome do Central (para o isolamento liberar só ele)
 func (c *Cliente) Host() string { return c.host }

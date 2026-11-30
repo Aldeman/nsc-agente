@@ -95,6 +95,15 @@ type ParamsPrograma struct {
 	Versao string `json:"versao"`
 }
 
+// backup.restaurar: versão do restic e caminhos dentro dela (o agente escolhe a pasta de destino)
+type ParamsRestaurar struct {
+	Snapshot string   `json:"snapshot"`
+	Caminhos []string `json:"caminhos"`
+}
+
+var reSnapshot = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+var reCaminhoBackup = regexp.MustCompile(`^/[^\x00-\x1f]{0,999}$`)
+
 // itens que o agente sabe atualizar (espelha instalador.Catalogo; validado lá também)
 var ItensPrograma = map[string]bool{}
 
@@ -225,6 +234,20 @@ func Verificar(a Assinado, chave ed25519.PublicKey, estacao string, agora time.T
 	case "usb.politica":
 		var p ParamsUSB
 		if err := estrito(c.Params, &p); err != nil || (p.Modo != "liberado" && p.Modo != "leitura" && p.Modo != "bloqueado") {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "backup.executar":
+		var p struct{}
+		if err := estrito(c.Params, &p); err != nil {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "backup.restaurar":
+		var p ParamsRestaurar
+		ok := estrito(c.Params, &p) == nil && reSnapshot.MatchString(p.Snapshot) && len(p.Caminhos) >= 1 && len(p.Caminhos) <= 50
+		for _, x := range p.Caminhos {
+			ok = ok && reCaminhoBackup.MatchString(x)
+		}
+		if !ok {
 			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
 		}
 	default:

@@ -21,6 +21,7 @@ import (
 
 	"nscontrol.com.br/agente/internal/ajuda"
 	"nscontrol.com.br/agente/internal/atualizacao"
+	"nscontrol.com.br/agente/internal/backup"
 	"nscontrol.com.br/agente/internal/cliente"
 	"nscontrol.com.br/agente/internal/coleta"
 	"nscontrol.com.br/agente/internal/comandos"
@@ -74,6 +75,7 @@ type Agente struct {
 	sysmonJa   atomic.Bool // conteúdo novo com outra configuração do Sysmon: conferir sem esperar 6 h
 	conteudo   atomic.Pointer[conteudo.Conteudo]
 	falhas     edr.ContadorFalhas // senhas erradas em sequência (4625)
+	backup     *backup.Gestor
 }
 
 // variação aleatória (±frac) para 200 máquinas ligadas às 8h não baterem no Central juntas
@@ -125,6 +127,8 @@ func (a *Agente) Executar(ctx context.Context) error {
 	go a.trabalhador(ctx, fila)
 	go a.vigiarEventos(ctx)
 	go a.vigiarIscas(ctx)
+	a.backup = backup.Novo(backup.Ambiente{Pasta: a.Estado.Pasta, Central: a.Cliente.Base(), CA: a.Cliente.CA(), Baixar: a.Cliente.Baixar})
+	go a.vigiarBackup(ctx)
 	if runtime.GOOS == "windows" {
 		// botão "Pedir ajuda ao suporte" (formulário em 127.0.0.1 + atalho no menu Iniciar)
 		aj := ajuda.Novo(func(c context.Context, msg, contato string) error {
@@ -299,6 +303,11 @@ func (a *Agente) fazerCheckin() {
 			Hash  string               `json:"hash"`
 			Alvos []coleta.AlvoMonitor `json:"alvos"`
 		} `json:"monitor"`
+		// plano de backup da estação (só quando muda; nil = sem plano)
+		Backup *struct {
+			Hash  string        `json:"hash"`
+			Plano *backup.Plano `json:"plano"`
+		} `json:"backup"`
 	}
 	hashConteudo := ""
 	if c := a.conteudo.Load(); c != nil {
@@ -307,6 +316,9 @@ func (a *Agente) fazerCheckin() {
 	corpo := map[string]any{
 		"agenteVersao": a.Versao, "usuarioLogado": usuarioLogado(), "hashes": hashes, "diagnostico": a.diag.resumo(),
 		"conteudoHash": hashConteudo,
+	}
+	if a.backup != nil {
+		corpo["backupHash"] = a.backup.Hash()
 	}
 	if runtime.GOOS == "linux" {
 		corpo["monitorHash"] = coleta.HashMonitor() // o Central só manda a lista a firewall
@@ -354,8 +366,44 @@ func (a *Agente) fazerCheckin() {
 		n := coleta.DefinirAlvosMonitor(m.Hash, m.Alvos)
 		log.Printf("monitoramento da rede: %d equipamento(s) a checar", n)
 	}
+	if b := resp.Backup; b != nil && a.backup != nil {
+		if err := a.backup.Definir(b.Hash, b.Plano, time.Now()); err != nil {
+			a.diag.erro("backup: %v", err)
+		} else if b.Plano != nil {
+			log.Printf("backup: plano recebido (%d pasta(s), %s, ligado: %v)", len(b.Plano.Pastas), b.Plano.Horario, b.Plano.Ligado)
+		}
+	}
 	for _, c := range resp.Comandos {
 		a.executarComando(c)
+	}
+}
+
+// vigiarBackup: confere o horário a cada minuto; o backup roda aqui mesmo (um de cada vez)
+func (a *Agente) vigiarBackup(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !a.estaRemovida() && a.backup.Devido(time.Now()) {
+				a.fazerBackup(ctx, "agendado", "")
+			}
+		}
+	}
+}
+
+func (a *Agente) fazerBackup(ctx context.Context, origem, comando string) {
+	log.Printf("backup (%s) iniciado", origem)
+	r := a.backup.Executar(ctx, origem)
+	log.Printf("backup: %s", r.Resumo())
+	if !r.Sucesso {
+		a.diag.erro("backup: %s", r.Erro)
+	}
+	a.tratarErro("resultado do backup", a.Cliente.Post("/v1/backup/resultado", r, nil))
+	if comando != "" {
+		a.responder(comando, r.Sucesso, r.Resumo())
 	}
 }
 
@@ -467,6 +515,16 @@ func (a *Agente) executarComando(s comandos.Assinado) {
 	a.Estado.MarcarComando(c.ID)
 	log.Printf("comando %s (%s) recebido", c.Tipo, c.ID)
 	switch c.Tipo {
+	case "backup.executar":
+		go a.fazerBackup(context.Background(), "manual", c.ID)
+	case "backup.restaurar":
+		var p comandos.ParamsRestaurar
+		_ = json.Unmarshal(c.Params, &p)
+		go func() {
+			r := a.backup.Restaurar(context.Background(), p.Snapshot, p.Caminhos)
+			a.tratarErro("resultado da restauração", a.Cliente.Post("/v1/backup/resultado", r, nil))
+			a.responder(c.ID, r.Sucesso, r.Resumo())
+		}()
 	case "coletar.agora":
 		var p comandos.ParamsColetar
 		_ = json.Unmarshal(c.Params, &p)
