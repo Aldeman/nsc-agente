@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"runtime"
 	"sync"
+	"time"
 
 	"golang.org/x/net/websocket"
 )
@@ -41,7 +43,11 @@ func ExecutarAuxiliar(discar Discador, sessao, tecnico string) error {
 	CienteDPI()
 	usuario := UsuarioDaSessao()
 	aceito := usuario == "" // ninguém logado (servidor, tela de logon): entra direto, fica registrado
-	if !aceito {
+	motivo := ""
+	if !aceito && TelaBloqueada() {
+		// com a tela bloqueada ninguém vê a pergunta: recusa na hora em vez de esperar 1 minuto
+		motivo = "a tela da estação está bloqueada (ninguém para aceitar)"
+	} else if !aceito {
 		aceito = Perguntar("NSControl – Acesso remoto",
 			fmt.Sprintf("%s quer acessar este computador para dar suporte.\n\nPermitir o acesso remoto?\n\n(Sem resposta em 1 minuto, o acesso é recusado.)", tecnico), 60_000)
 	}
@@ -52,7 +58,10 @@ func ExecutarAuxiliar(discar Discador, sessao, tecnico string) error {
 	con := &conWS{ws: ws}
 	defer con.Fechar()
 	if !aceito {
-		con.json(map[string]any{"tipo": "recusado", "usuario": usuario})
+		if motivo == "" {
+			motivo = "o usuário da estação recusou ou não respondeu em 1 minuto"
+		}
+		con.json(map[string]any{"tipo": "recusado", "usuario": usuario, "motivo": motivo})
 		return nil
 	}
 	consentimento := "aceito"
@@ -64,16 +73,18 @@ func ExecutarAuxiliar(discar Discador, sessao, tecnico string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// aviso visível enquanto dura; OK = encerrar
-	go func() {
-		runtime.LockOSThread()
-		Avisar("NSControl – Acesso remoto em andamento",
-			fmt.Sprintf("%s está acessando este computador.\n\nClique em OK para encerrar o acesso.", tecnico))
-		con.json(map[string]any{"tipo": "fim", "motivo": "o usuário da estação encerrou"})
-		cancel()
-		con.Fechar()
-	}()
+	// aviso visível enquanto dura (minimizável); o botão "Encerrar acesso" pergunta antes de encerrar
+	go Avisar("NSControl – Acesso remoto em andamento",
+		fmt.Sprintf("%s está vendo e controlando este computador desde %s.\n\nVocê pode minimizar esta janela. Para encerrar o acesso, use o botão abaixo.",
+			tecnico, time.Now().Format("15:04")),
+		func() {
+			log.Printf("sessão %s: o usuário da estação encerrou", sessao)
+			con.json(map[string]any{"tipo": "fim", "motivo": "o usuário da estação encerrou"})
+			cancel()
+			con.Fechar()
+		})
 	err = Transmitir(ctx, con, &TelaGDI{}, NovaEntrada())
+	log.Printf("sessão %s: fim da transmissão: %v", sessao, err)
 	if err == ErrEncerrado {
 		return nil
 	}

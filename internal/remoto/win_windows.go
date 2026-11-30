@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,6 +25,7 @@ var (
 	pSetThreadDesktop              = user32.NewProc("SetThreadDesktop")
 	pCloseDesktop                  = user32.NewProc("CloseDesktop")
 	pSendInput                     = user32.NewProc("SendInput")
+	pGetUserObjectInformationW     = user32.NewProc("GetUserObjectInformationW")
 	pMessageBoxW                   = user32.NewProc("MessageBoxW")
 	pMessageBoxTimeoutW            = user32.NewProc("MessageBoxTimeoutW")
 	pSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
@@ -156,6 +158,7 @@ type entradaTeclado struct {
 const (
 	mouseMove, mouseAbs, mouseVirtual, mouseRoda = 0x0001, 0x8000, 0x4000, 0x0800
 	teclaEstendida, teclaSolta, teclaScan        = 0x0001, 0x0002, 0x0008
+	teclaUnicode                                 = 0x0004
 )
 
 var botoes = [3][2]uint32{{0x0002, 0x0004}, {0x0020, 0x0040}, {0x0008, 0x0010}} // esquerdo, meio, direito (desce, sobe)
@@ -230,6 +233,46 @@ func (e *EntradaWin) Tecla(codigo string, desce bool) {
 	})
 }
 
+// Texto: digita caractere por caractere em Unicode (não depende do layout); quebra de linha = Enter
+func (e *EntradaWin) Texto(s string) {
+	e.por(func() {
+		for _, u := range windows.StringToUTF16(s) {
+			if u == 0 {
+				break
+			}
+			if u == '\r' {
+				continue
+			}
+			if u == '\n' {
+				for _, f := range []uint32{teclaScan, teclaScan | teclaSolta} {
+					k := entradaTeclado{tipo: 1, scan: 0x1C, flags: f}
+					pSendInput.Call(1, uintptr(unsafe.Pointer(&k)), unsafe.Sizeof(k))
+				}
+				continue
+			}
+			for _, f := range []uint32{teclaUnicode, teclaUnicode | teclaSolta} {
+				k := entradaTeclado{tipo: 1, scan: u, flags: f}
+				pSendInput.Call(1, uintptr(unsafe.Pointer(&k)), unsafe.Sizeof(k))
+			}
+		}
+	})
+}
+
+// TelaBloqueada: a área de trabalho que recebe a entrada não é a do usuário (tela de bloqueio, UAC)
+func TelaBloqueada() bool {
+	h, _, _ := pOpenInputDesktop.Call(0, 0, 0x0001) // DESKTOP_READOBJECTS
+	if h == 0 {
+		return true // sem acesso à área ativa: é a do sistema (bloqueio)
+	}
+	defer pCloseDesktop.Call(h)
+	var nome [64]uint16
+	var n uint32
+	if r, _, _ := pGetUserObjectInformationW.Call(h, 2, uintptr(unsafe.Pointer(&nome[0])), uintptr(len(nome)*2), uintptr(unsafe.Pointer(&n))); r == 0 {
+		return false
+	}
+	return !strings.EqualFold(windows.UTF16ToString(nome[:]), "Default")
+}
+
 // ── janelas para o usuário da estação ───────────────────────────────────────────────────────────
 
 const (
@@ -246,11 +289,6 @@ func u16(s string) uintptr { p, _ := windows.UTF16PtrFromString(s); return uintp
 func Perguntar(titulo, texto string, ms uint32) bool {
 	r, _, _ := pMessageBoxTimeoutW.Call(0, u16(texto), u16(titulo), mbSimNao|mbIconePergunta|mbSegundoPadrao|mbPorCima|mbFrente, 0, uintptr(ms))
 	return r == idSim
-}
-
-// Avisar: mensagem com OK; volta quando o usuário clica
-func Avisar(titulo, texto string) {
-	pMessageBoxW.Call(0, u16(texto), u16(titulo), mbOK|mbIconeInfo|mbPorCima|mbFrente)
 }
 
 // UsuarioDaSessao: DOMÍNIO\usuário logado na sessão deste processo ("" = ninguém, tela de logon)

@@ -12,7 +12,7 @@
 //
 // navegador → estação (JSON): {"t":"m","x","y"} mouse; {"t":"b","b":0|1|2,"d":bool} botão;
 // {"t":"w","d":n} roda; {"t":"k","c":"KeyA","d":bool} tecla (código físico); {"t":"a"} quadro recebido;
-// {"t":"q"} pedir quadro inteiro. Texto da estação: {"tipo":"ola"|"recusado"|"fim",...}.
+// {"t":"q"} pedir quadro inteiro; {"t":"txt","s":"..."} digitar um texto (independe do layout). Texto da estação: {"tipo":"ola"|"recusado"|"fim",...}.
 package remoto
 
 import (
@@ -31,8 +31,10 @@ const (
 	Bloco         = 64
 	QualidadeJPEG = 60
 	IntervaloMin  = 66 * time.Millisecond // até ~15 quadros por segundo
-	EsperaConfirm = 3 * time.Second
+	EsperaConfirm = 10 * time.Second      // link lento: não empilhar quadros que o navegador ainda não desenhou
+	FalhaCaptura  = 20 * time.Second      // UAC, Ctrl+Alt+Del e troca de usuário: a captura falha por instantes
 	DuracaoMax    = 4 * time.Hour
+	MaxTexto      = 2000
 )
 
 // Tela captura a área de trabalho inteira (todos os monitores)
@@ -46,6 +48,7 @@ type Entrada interface {
 	Botao(b int, desce bool)
 	Roda(d int)
 	Tecla(codigo string, desce bool)
+	Texto(s string)
 }
 
 // Conexao com o Central (WebSocket)
@@ -63,6 +66,7 @@ type Evento struct {
 	B int    `json:"b"`
 	D any    `json:"d"`
 	C string `json:"c"`
+	S string `json:"s"`
 }
 
 func (e Evento) desce() bool { b, _ := e.D.(bool); return b }
@@ -138,18 +142,37 @@ func Transmitir(ctx context.Context, con Conexao, tela Tela, ent Entrada) error 
 				if len(e.C) > 0 && len(e.C) <= 24 {
 					ent.Tecla(e.C, e.desce())
 				}
+			case "txt":
+				if r := []rune(e.S); len(r) > 0 && len(r) <= MaxTexto {
+					ent.Texto(e.S)
+				}
 			}
 		}
 	}()
 
 	var ant *image.RGBA
 	buf := new(bytes.Buffer)
+	var falhandoDesde time.Time
 	for {
 		inicio := time.Now()
 		img, err := tela.Capturar()
 		if err != nil {
-			return err
+			if falhandoDesde.IsZero() {
+				falhandoDesde = inicio
+			}
+			if time.Since(falhandoDesde) > FalhaCaptura {
+				return err
+			}
+			select {
+			case err := <-erroLeitura:
+				return err
+			case <-ctx.Done():
+				return ErrEncerrado
+			case <-time.After(500 * time.Millisecond):
+			}
+			continue
 		}
+		falhandoDesde = time.Time{}
 		l, a := img.Rect.Dx(), img.Rect.Dy()
 		select {
 		case <-inteiro:

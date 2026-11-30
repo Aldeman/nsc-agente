@@ -53,6 +53,7 @@ func (e *entradaFalsa) Botao(b int, d bool) {
 }
 func (e *entradaFalsa) Roda(d int)             { e.reg("w") }
 func (e *entradaFalsa) Tecla(c string, d bool) { e.reg("k:" + c) }
+func (e *entradaFalsa) Texto(s string)         { e.reg("t:" + s) }
 
 type conFalsa struct {
 	entrada chan []byte
@@ -126,6 +127,8 @@ func TestTransmitirBlocosQueMudamEEntrada(t *testing.T) {
 	con.entrada <- []byte(`{"t":"b","b":7,"d":true}`) // botão inexistente
 	con.entrada <- []byte(`{"t":"k","c":"KeyA","d":true}`)
 	con.entrada <- []byte(`{"t":"w","d":120}`)
+	con.entrada <- []byte(`{"t":"txt","s":"Senha@ção1"}`)
+	con.entrada <- []byte(`{"t":"txt","s":""}`)
 	con.entrada <- []byte(`{"tipo":"fim","motivo":"o técnico encerrou"}`)
 	select {
 	case err := <-fim:
@@ -137,7 +140,38 @@ func TestTransmitirBlocosQueMudamEEntrada(t *testing.T) {
 	}
 	ent.mu.Lock()
 	defer ent.mu.Unlock()
-	if got := len(ent.l); got != 4 || ent.l[0] != "m" || ent.l[1] != "b+" || ent.l[2] != "k:KeyA" || ent.l[3] != "w" {
+	if got := len(ent.l); got != 5 || ent.l[0] != "m" || ent.l[1] != "b+" || ent.l[2] != "k:KeyA" || ent.l[3] != "w" || ent.l[4] != "t:Senha@ção1" {
 		t.Fatalf("entrada aplicada: %v", ent.l)
+	}
+}
+
+// tela que falha nas primeiras capturas (UAC, Ctrl+Alt+Del): a sessão espera e segue
+type telaQueFalha struct {
+	telaFalsa
+	falhas int
+}
+
+func (t *telaQueFalha) Capturar() (*image.RGBA, error) {
+	if t.falhas > 0 {
+		t.falhas--
+		return nil, errors.New("BitBlt: acesso negado")
+	}
+	return t.telaFalsa.Capturar()
+}
+
+func TestTransmitirSobreviveAFalhaBreveDaCaptura(t *testing.T) {
+	con := &conFalsa{entrada: make(chan []byte, 10), quadros: make(chan struct{}, 10)}
+	fim := make(chan error, 1)
+	go func() { fim <- Transmitir(context.Background(), con, &telaQueFalha{falhas: 3}, &entradaFalsa{}) }()
+	select {
+	case <-con.quadros:
+	case err := <-fim:
+		t.Fatalf("a sessão caiu com a falha breve: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("quadro não veio depois das falhas")
+	}
+	con.entrada <- []byte(`{"tipo":"fim"}`)
+	if err := <-fim; !errors.Is(err, ErrEncerrado) {
+		t.Fatalf("fim com %v", err)
 	}
 }
