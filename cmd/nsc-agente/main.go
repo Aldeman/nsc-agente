@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,6 +35,7 @@ import (
 	"nscontrol.com.br/agente/internal/estado"
 	"nscontrol.com.br/agente/internal/laco"
 	"nscontrol.com.br/agente/internal/registro"
+	"nscontrol.com.br/agente/internal/remoto"
 	"nscontrol.com.br/agente/internal/servico"
 )
 
@@ -166,6 +168,27 @@ func rodar(cmd string, args []string, central, pasta string) error {
 			fmt.Printf("certificado válido até %s\n", c.Leaf.NotAfter.Format("02/01/2006"))
 		}
 		return nil
+	case "remoto":
+		// auxiliar do acesso remoto, aberto pelo serviço na sessão do usuário: remoto <sessão> <técnico>
+		if len(args) != 2 {
+			return errors.New("uso: remoto <sessão> <técnico>")
+		}
+		if f, err := os.OpenFile(filepath.Join(pasta, "remoto.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			log.SetOutput(f)
+			defer f.Close()
+		}
+		cred, err := est.Credencial()
+		if err != nil {
+			return err
+		}
+		cli, err := cliente.Novo(central, cred)
+		if err != nil {
+			return err
+		}
+		log.Printf("acesso remoto %s (%s) iniciando", args[0], args[1])
+		err = remoto.ExecutarAuxiliar(cli.WebSocket, args[0], args[1])
+		log.Printf("acesso remoto %s terminou: %v", args[0], err)
+		return err
 	case "executar":
 		if !servico.ComoServico() {
 			registro.Configurar(pasta, true)

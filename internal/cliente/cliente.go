@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"golang.org/x/net/websocket"
 )
 
 //go:embed central-ca.pem
@@ -24,6 +26,7 @@ var caCentral []byte
 const CentralPadrao = "https://agentes.nscontrol.com.br"
 
 type Cliente struct {
+	tls   *tls.Config
 	base  string
 	host  string
 	http  *http.Client
@@ -97,6 +100,7 @@ func NovoComCA(base string, caPEM []byte, cert *tls.Certificate) (*Cliente, erro
 		MaxIdleConns:        2,
 	}
 	c.http = &http.Client{Transport: tr, Timeout: 60 * time.Second}
+	c.tls = tr.TLSClientConfig
 	return c, nil
 }
 
@@ -170,4 +174,44 @@ func (c *Cliente) Post(caminho string, corpo, saida any) error {
 		return json.Unmarshal(dados, saida)
 	}
 	return nil
+}
+
+// WebSocket com o Central (sinal e acesso remoto): mesma CA e mesmo certificado do resto; estação
+// isolada conecta pelo IP fixo do Central, com o nome certo no TLS e no Host
+func (c *Cliente) WebSocket(caminho string) (*websocket.Conn, error) {
+	u, err := url.Parse(c.base)
+	if err != nil {
+		return nil, err
+	}
+	porta := u.Port()
+	if porta == "" {
+		porta = "443"
+	}
+	u.Scheme, u.Path = "wss", caminho
+	cfg, err := websocket.NewConfig(u.String(), "https://"+u.Host)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.RLock()
+	alvos := append([]string{}, c.fixos...)
+	c.mu.RUnlock()
+	if len(alvos) == 0 {
+		alvos = []string{c.host}
+	}
+	d := &net.Dialer{Timeout: 20 * time.Second}
+	var ultimo error
+	for _, a := range alvos {
+		conn, err := tls.DialWithDialer(d, "tcp", net.JoinHostPort(a, porta), c.tls.Clone())
+		if err != nil {
+			ultimo = err
+			continue
+		}
+		ws, err := websocket.NewClient(cfg, conn)
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return ws, nil
+	}
+	return nil, ultimo
 }

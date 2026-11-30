@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/websocket"
 	"nscontrol.com.br/agente/internal/ajuda"
 	"nscontrol.com.br/agente/internal/atualizacao"
 	"nscontrol.com.br/agente/internal/backup"
@@ -29,6 +30,7 @@ import (
 	"nscontrol.com.br/agente/internal/edr"
 	"nscontrol.com.br/agente/internal/estado"
 	"nscontrol.com.br/agente/internal/instalador"
+	"nscontrol.com.br/agente/internal/remoto"
 )
 
 func init() {
@@ -76,6 +78,7 @@ type Agente struct {
 	conteudo   atomic.Pointer[conteudo.Conteudo]
 	falhas     edr.ContadorFalhas // senhas erradas em sequência (4625)
 	backup     *backup.Gestor
+	agora      chan struct{} // o Central pediu check-in já (sinal do acesso remoto)
 }
 
 // variação aleatória (±frac) para 200 máquinas ligadas às 8h não baterem no Central juntas
@@ -136,6 +139,10 @@ func (a *Agente) Executar(ctx context.Context) error {
 			return l
 		}})
 	go a.vigiarBackup(ctx)
+	a.agora = make(chan struct{}, 1)
+	if runtime.GOOS == "windows" {
+		go a.vigiarSinal(ctx)
+	}
 	if runtime.GOOS == "windows" {
 		// botão "Pedir ajuda ao suporte" (formulário em 127.0.0.1 + atalho no menu Iniciar)
 		aj := ajuda.Novo(func(c context.Context, msg, contato string) error {
@@ -190,6 +197,8 @@ func (a *Agente) Executar(ctx context.Context) error {
 			log.Printf("agente encerrado")
 			return nil
 		case <-t.C:
+		case <-a.agora:
+			proxCheckin = time.Now()
 		}
 	}
 }
@@ -385,6 +394,39 @@ func (a *Agente) fazerCheckin() {
 	}
 }
 
+// vigiarSinal: conexão leve e permanente com o Central; "checkin" = há comando urgente (acesso remoto)
+func (a *Agente) vigiarSinal(ctx context.Context) {
+	espera := 30 * time.Second
+	for ctx.Err() == nil {
+		ws, err := a.Cliente.WebSocket("/v1/sinal")
+		if err == nil {
+			espera = 30 * time.Second
+			go func() { <-ctx.Done(); ws.Close() }()
+			for {
+				var m string
+				if err := websocket.Message.Receive(ws, &m); err != nil {
+					break
+				}
+				if m == "checkin" {
+					select {
+					case a.agora <- struct{}{}:
+					default:
+					}
+				}
+			}
+			ws.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(variar(espera, 0.3)):
+		}
+		if espera < 10*time.Minute {
+			espera *= 2
+		}
+	}
+}
+
 // vigiarBackup: confere o horário a cada minuto; o backup roda aqui mesmo (um de cada vez)
 func (a *Agente) vigiarBackup(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
@@ -522,6 +564,11 @@ func (a *Agente) executarComando(s comandos.Assinado) {
 	a.Estado.MarcarComando(c.ID)
 	log.Printf("comando %s (%s) recebido", c.Tipo, c.ID)
 	switch c.Tipo {
+	case "remoto.iniciar":
+		var p comandos.ParamsRemoto
+		_ = json.Unmarshal(c.Params, &p)
+		err := remoto.Lancar(a.Exe, a.Estado.Pasta, p.Sessao, p.Tecnico)
+		a.responderErr(c.ID, "auxiliar aberto na sessão do usuário (aguardando o consentimento)", err)
 	case "backup.executar":
 		go a.fazerBackup(context.Background(), "manual", c.ID)
 	case "backup.restaurar":

@@ -101,6 +101,15 @@ type ParamsRestaurar struct {
 	Caminhos []string `json:"caminhos"`
 }
 
+// remoto.iniciar: sessão aberta no Central e quem pede (aparece para o usuário da estação)
+type ParamsRemoto struct {
+	Sessao  string `json:"sessao"`
+	Tecnico string `json:"tecnico"`
+}
+
+var reSessao = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var reTecnico = regexp.MustCompile(`^[^\x00-\x1f]{1,120}$`)
+
 var reSnapshot = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 var reCaminhoBackup = regexp.MustCompile(`^/[^\x00-\x1f]{0,999}$`)
 
@@ -234,6 +243,11 @@ func Verificar(a Assinado, chave ed25519.PublicKey, estacao string, agora time.T
 	case "usb.politica":
 		var p ParamsUSB
 		if err := estrito(c.Params, &p); err != nil || (p.Modo != "liberado" && p.Modo != "leitura" && p.Modo != "bloqueado") {
+			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
+		}
+	case "remoto.iniciar":
+		var p ParamsRemoto
+		if err := estrito(c.Params, &p); err != nil || !reSessao.MatchString(p.Sessao) || !reTecnico.MatchString(p.Tecnico) {
 			return &c, fmt.Errorf("parâmetros inválidos para %s", c.Tipo)
 		}
 	case "backup.executar":
