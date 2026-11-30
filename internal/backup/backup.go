@@ -60,6 +60,8 @@ type Plano struct {
 	Horario   string   `json:"horario"`
 	BandaKbps *int     `json:"bandaKbps"`
 	Senha     string   `json:"senha"`
+	// pastas sincronizadas (OneDrive, Google Drive espelhado) entram no @usuarios
+	Nuvem bool `json:"nuvem"`
 }
 
 type Resultado struct {
@@ -76,6 +78,7 @@ type Resultado struct {
 	BytesTotal        *int64 `json:"bytesTotal,omitempty"`
 	BytesEnviados     *int64 `json:"bytesEnviados,omitempty"`
 	Destino           string `json:"destino,omitempty"`
+	PuladosNuvem      *int64 `json:"puladosNuvem,omitempty"`
 	Erro              string `json:"erro,omitempty"`
 }
 
@@ -369,8 +372,23 @@ func (g *Gestor) garantirRepositorio(ctx context.Context, exe, senha string, bas
 	return nil
 }
 
-// pastas reais a partir do plano ("@usuarios" = Documentos, Área de Trabalho e Imagens de cada usuário)
-func Expandir(pastas []string, raizUsuarios string) []string {
+// pastas sincronizadas com a nuvem no perfil do usuário: OneDrive (pessoal e "OneDrive - Empresa") e a
+// pasta espelhada do Google Drive. O Google Drive em "unidade G:" (streaming) não entra.
+func pastasNuvem(perfil string) []string {
+	var r []string
+	itens, _ := os.ReadDir(perfil)
+	for _, i := range itens {
+		n := strings.ToLower(i.Name())
+		if i.IsDir() && (n == "onedrive" || strings.HasPrefix(n, "onedrive - ") || n == "my drive" || n == "meu drive" || n == "google drive") {
+			r = append(r, filepath.Join(perfil, i.Name()))
+		}
+	}
+	return r
+}
+
+// pastas reais a partir do plano ("@usuarios" = Documentos, Área de Trabalho e Imagens de cada usuário;
+// com nuvem, também as pastas sincronizadas)
+func Expandir(pastas []string, raizUsuarios string, nuvem bool) []string {
 	var r []string
 	visto := map[string]bool{}
 	add := func(p string) {
@@ -395,6 +413,11 @@ func Expandir(pastas []string, raizUsuarios string) []string {
 			}
 			for _, sub := range []string{"Documents", "Desktop", "Pictures"} {
 				add(filepath.Join(raizUsuarios, u.Name(), sub))
+			}
+			if nuvem {
+				for _, d := range pastasNuvem(filepath.Join(raizUsuarios, u.Name())) {
+					add(d)
+				}
 			}
 		}
 	}
@@ -481,7 +504,7 @@ func (g *Gestor) Executar(ctx context.Context, origem string) Resultado {
 		return fim(err)
 	}
 	raiz := filepath.Join(os.Getenv("SystemDrive")+`\`, "Users")
-	pastas := Expandir(p.Pastas, raiz)
+	pastas := Expandir(p.Pastas, raiz, p.Nuvem)
 	if len(pastas) == 0 {
 		return fim(errors.New("nenhuma das pastas do plano existe nesta máquina"))
 	}
@@ -491,6 +514,20 @@ func (g *Gestor) Executar(ctx context.Context, origem string) Resultado {
 	}
 	if p.BandaKbps != nil && *p.BandaKbps > 0 {
 		args = append(args, "--limit-upload", strconv.Itoa(max(*p.BandaKbps/8, 8)))
+	}
+	// arquivos só na nuvem (sob demanda): nunca lidos — o Windows baixaria cada um (vale para qualquer pasta)
+	if soNuvem := SoNaNuvem(pastas); len(soNuvem) > 0 {
+		arq := filepath.Join(g.dir(), "so-na-nuvem.txt")
+		var b strings.Builder
+		for _, c := range soNuvem {
+			b.WriteString(PadraoExato(c) + "\n")
+		}
+		if err := os.WriteFile(arq, []byte(b.String()), 0o600); err != nil {
+			return fim(err)
+		}
+		args = append(args, "--exclude-file", arq)
+		n := int64(len(soNuvem))
+		r.PuladosNuvem = &n
 	}
 	for _, e := range append(append(append([]string{}, exclusoesPadrao[g.amb.SO]...), p.Exclusoes...), g.ignorados()...) {
 		args = append(args, "--exclude", e)
@@ -558,6 +595,12 @@ func (g *Gestor) ignorados() []string {
 		}
 	}
 	return r
+}
+
+// PadraoExato: caminho como padrão do restic que casa só com ele. No arquivo de exclusões o restic
+// expande variáveis ($NOME) e trata "[" como classe: "$" vira "?" (casa com o próprio "$") e "[" vira "[[]".
+func PadraoExato(c string) string {
+	return strings.NewReplacer("[", "[[]", "$", "?").Replace(c)
 }
 
 var reVersao = regexp.MustCompile(`^[0-9a-f]{8,64}$`)

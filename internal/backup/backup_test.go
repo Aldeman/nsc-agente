@@ -73,15 +73,25 @@ func TestExpandirUsuarios(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(raiz, d), 0o755)
 	}
 	outra := t.TempDir()
-	r := Expandir([]string{"@usuarios", outra, filepath.Join(raiz, "naoexiste")}, raiz)
+	_ = os.MkdirAll(filepath.Join(raiz, "ana", "OneDrive - Empresa", "Documentos"), 0o755)
+	_ = os.MkdirAll(filepath.Join(raiz, "joao", "My Drive"), 0o755)
+	r := Expandir([]string{"@usuarios", outra, filepath.Join(raiz, "naoexiste")}, raiz, false)
 	j := strings.Join(r, "|")
 	for _, quer := range []string{"ana/Documents", "ana/Desktop", "joao/Pictures", outra} {
 		if !strings.Contains(j, filepath.FromSlash(quer)) {
 			t.Fatalf("faltou %s em %v", quer, r)
 		}
 	}
-	if strings.Contains(j, "Public") || strings.Contains(j, "Default") || strings.Contains(j, "AppData") || strings.Contains(j, "naoexiste") {
+	if strings.Contains(j, "Public") || strings.Contains(j, "Default") || strings.Contains(j, "AppData") || strings.Contains(j, "naoexiste") || strings.Contains(j, "OneDrive") {
 		t.Fatalf("pasta indevida em %v", r)
+	}
+	// com a opção de nuvem, entram as pastas sincronizadas
+	j = strings.Join(Expandir([]string{"@usuarios"}, raiz, true), "|")
+	if !strings.Contains(j, filepath.FromSlash("ana/OneDrive - Empresa")) || !strings.Contains(j, filepath.FromSlash("joao/My Drive")) {
+		t.Fatalf("faltou a nuvem: %s", j)
+	}
+	if PadraoExato(`C:\Users\a\$Lixo [1].txt`) != `C:\Users\a\?Lixo [[]1].txt` {
+		t.Fatal(PadraoExato(`C:\Users\a\$Lixo [1].txt`))
 	}
 }
 
