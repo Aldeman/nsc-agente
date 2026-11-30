@@ -10,12 +10,18 @@ package backup
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,12 +113,13 @@ func tamanho(b int64) string {
 
 // Ambiente: o que o gestor precisa do resto do agente
 type Ambiente struct {
-	Pasta   string                                           // pasta de estado do agente (o backup usa <Pasta>/backup)
-	Central string                                           // https://agentes.nscontrol.com.br
-	CA      []byte                                           // CA do Central
-	Baixar  func(caminho string, w io.Writer, n int64) error // GET autenticado no Central
-	SO      string                                           // runtime.GOOS (testes trocam)
-	Restic  string                                           // testes: binário já pronto (não baixa)
+	Pasta   string // pasta de estado do agente (o backup usa <Pasta>/backup)
+	Central string // https://agentes.nscontrol.com.br
+	// conexão com o Central (a do agente: mTLS com o certificado da estação)
+	Transporte http.RoundTripper
+	Baixar     func(caminho string, w io.Writer, n int64) error // GET autenticado no Central
+	SO         string                                           // runtime.GOOS (testes trocam)
+	Restic     string                                           // testes: binário já pronto (não baixa)
 }
 
 type situacao struct {
@@ -129,6 +136,7 @@ type Gestor struct {
 	rodando sync.Mutex // um backup/restauração de cada vez
 	sit     situacao
 	ocupado bool
+	repo    string // repassador local da execução atual (protegido por rodando)
 }
 
 func (g *Gestor) dir() string { return filepath.Join(g.amb.Pasta, "backup") }
@@ -279,32 +287,50 @@ func (g *Gestor) restic() (string, error) {
 	return arq, os.Rename(tmp, arq)
 }
 
-// credencial da estação para o restic (--tls-client-cert quer certificado e chave no mesmo arquivo)
-func (g *Gestor) preparar() ([]string, error) {
-	cert, err := os.ReadFile(filepath.Join(g.amb.Pasta, "certificado.pem"))
+// Repassador local: o restic fala HTTP com 127.0.0.1/<segredo>/ e o agente leva ao Central pela mesma
+// conexão mTLS do resto (certificado, CA embutida, IPs fixos da estação isolada). A chave da estação
+// nunca é entregue ao restic, e outro programa da máquina não usa o repassador sem o segredo.
+func (g *Gestor) preparar() ([]string, func(), error) {
+	_ = os.Remove(filepath.Join(g.dir(), "cliente.pem")) // a 0.20.0 gravava a chave aqui para o restic
+	if g.amb.Transporte == nil {
+		return nil, nil, errors.New("sem conexão com o Central")
+	}
+	alvo, err := url.Parse(strings.TrimRight(g.amb.Central, "/"))
+	if err != nil || alvo.Host == "" {
+		return nil, nil, fmt.Errorf("endereço do Central inválido: %q", g.amb.Central)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	chave, err := os.ReadFile(filepath.Join(g.amb.Pasta, "chave.pem"))
-	if err != nil {
-		return nil, err
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	prefixo := "/" + hex.EncodeToString(b)
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = alvo.Scheme, alvo.Host, alvo.Host
+			pr.Out.URL.Path, pr.Out.URL.RawPath = "/v1/backup/repo"+strings.TrimPrefix(pr.In.URL.Path, prefixo), ""
+		},
+		Transport:     g.amb.Transporte,
+		FlushInterval: -1,
+		ErrorLog:      log.New(io.Discard, "", 0),
 	}
-	cli := filepath.Join(g.dir(), "cliente.pem")
-	if err := os.WriteFile(cli, append(append(cert, '\n'), chave...), 0o600); err != nil {
-		return nil, err
-	}
-	ca := filepath.Join(g.dir(), "ca.pem")
-	if err := os.WriteFile(ca, g.amb.CA, 0o600); err != nil {
-		return nil, err
-	}
-	return []string{"--tls-client-cert", cli, "--cacert", ca, "--cache-dir", filepath.Join(g.dir(), "cache")}, nil
+	srv := &http.Server{ReadHeaderTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != prefixo && !strings.HasPrefix(r.URL.Path, prefixo+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		rp.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	g.repo = "rest:http://" + ln.Addr().String() + prefixo + "/"
+	return []string{"--cache-dir", filepath.Join(g.dir(), "cache")}, func() { _ = srv.Close() }, nil
 }
 
 func (g *Gestor) comando(ctx context.Context, exe string, senha string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, exe, args...)
-	repo := "rest:" + strings.TrimRight(g.amb.Central, "/") + "/v1/backup/repo/"
 	// ambiente mínimo: nada de proxy (como o resto do agente) nem variáveis RESTIC_* herdadas
-	env := []string{"RESTIC_REPOSITORY=" + repo, "RESTIC_PASSWORD=" + senha, "RESTIC_PROGRESS_FPS=0.0166"}
+	env := []string{"RESTIC_REPOSITORY=" + g.repo, "RESTIC_PASSWORD=" + senha, "RESTIC_PROGRESS_FPS=0.0166"}
 	for _, v := range []string{"SystemRoot", "SystemDrive", "TEMP", "TMP", "LOCALAPPDATA", "PATH", "HOME", "USERPROFILE", "ProgramData"} {
 		if x, ok := os.LookupEnv(v); ok {
 			env = append(env, v+"="+x)
@@ -444,10 +470,11 @@ func (g *Gestor) Executar(ctx context.Context, origem string) Resultado {
 	if err != nil {
 		return fim(err)
 	}
-	base, err := g.preparar()
+	base, fechar, err := g.preparar()
 	if err != nil {
 		return fim(err)
 	}
+	defer fechar()
 	if err := g.garantirRepositorio(ctx, exe, p.Senha, base); err != nil {
 		return fim(err)
 	}
@@ -553,10 +580,11 @@ func (g *Gestor) Restaurar(ctx context.Context, versao string, caminhos []string
 	if err != nil {
 		return fim(err)
 	}
-	base, err := g.preparar()
+	base, fechar, err := g.preparar()
 	if err != nil {
 		return fim(err)
 	}
+	defer fechar()
 	destino := PastaRestauracao(g.amb.SO, time.Now())
 	if err := os.MkdirAll(destino, 0o755); err != nil {
 		return fim(err)

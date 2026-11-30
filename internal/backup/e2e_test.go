@@ -44,16 +44,37 @@ func TestPontaAPontaComRestic(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(pasta, "chave.pem"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), 0o600)
 
 	repo := t.TempDir()
-	srv := httptest.NewUnstartedServer(http.StripPrefix("/v1/backup/repo", restMinimo(repo)))
+	// como o nginx: certificado opcional no TLS e 401 sem ele
+	rest := http.StripPrefix("/v1/backup/repo", restMinimo(repo))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+			http.Error(w, "certificado obrigatório", http.StatusUnauthorized)
+			return
+		}
+		rest.ServeHTTP(w, r)
+	}))
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
 	srvDer, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "127.0.0.1"},
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, ca, &caKey.PublicKey, caKey)
-	srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, Certificates: []tls.Certificate{{Certificate: [][]byte{srvDer}, PrivateKey: caKey}}}
+	srv.TLS = &tls.Config{ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool, Certificates: []tls.Certificate{{Certificate: [][]byte{srvDer}, PrivateKey: caKey}}}
 	srv.StartTLS()
 	defer srv.Close()
 
-	g := Novo(Ambiente{Pasta: pasta, Central: srv.URL, CA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), SO: "linux", Restic: bin})
+	// a conexão do agente: CA própria e o certificado sempre apresentado (GetClientCertificate, como no cliente)
+	credencial, err := tls.LoadX509KeyPair(filepath.Join(pasta, "certificado.pem"), filepath.Join(pasta, "chave.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transporte := func(comCert bool) http.RoundTripper {
+		return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			if !comCert {
+				return &tls.Certificate{}, nil
+			}
+			return &credencial, nil
+		}}}
+	}
+	g := Novo(Ambiente{Pasta: pasta, Central: srv.URL, Transporte: transporte(true), SO: "linux", Restic: bin})
 	// os dados do teste ficam em /tmp, que está nas exclusões padrão do Linux
 	padrao := exclusoesPadrao["linux"]
 	exclusoesPadrao["linux"] = nil
@@ -86,10 +107,14 @@ func TestPontaAPontaComRestic(t *testing.T) {
 	if err != nil || string(b) != "conteudo-123" {
 		t.Fatalf("arquivo restaurado: %q %v", b, err)
 	}
-	// sem certificado o servidor recusa (o restic não fala com o Central sem a credencial)
-	_ = os.Remove(filepath.Join(pasta, "chave.pem"))
+	// a chave da estação não fica em arquivo para o restic
+	if _, err := os.Stat(filepath.Join(pasta, "backup", "cliente.pem")); err == nil {
+		t.Fatal("cópia da chave em disco")
+	}
+	// sem certificado o servidor recusa
+	g.amb.Transporte = transporte(false)
 	if r3 := g.Executar(context.Background(), "manual"); r3.Sucesso {
-		t.Fatal("sem chave devia falhar")
+		t.Fatal("sem certificado devia falhar")
 	}
 }
 
