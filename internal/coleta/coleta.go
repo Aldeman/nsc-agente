@@ -28,6 +28,7 @@ func Coletores() []Coletor {
 		{Tipo: "inventario", Intervalo: 6 * time.Hour, Coletar: inventario},
 		{Tipo: "programas", Intervalo: 6 * time.Hour, Coletar: programas},
 		{Tipo: "postura", Intervalo: time.Hour, Coletar: postura},
+		{Tipo: "recursos", Intervalo: 5 * time.Minute, Coletar: recursos},
 	}, coletoresSO()...)
 }
 
