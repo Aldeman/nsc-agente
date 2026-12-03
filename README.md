@@ -2,6 +2,8 @@
 
 `nsc-agente` é o agente de estações do **NSControl Central** (Windows e Linux), escrito em Go.
 Licença: [GNU AGPL-3.0](LICENSE).
+Assinatura de código: free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org) — ver [Code signing policy](#code-signing-policy).
 
 > *English summary:* endpoint agent for the NSControl Central management console. It collects
 > inventory, security posture (Windows Defender, Windows Update, BitLocker, firewall…), installed
@@ -60,3 +62,23 @@ No Windows a pasta de dados é `C:\ProgramData\NSControl\Agente`; no Linux, `/va
 ## Privacidade
 
 Veja [PRIVACIDADE.md](PRIVACIDADE.md): o que é enviado, para onde, e como parar o envio.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+> Status: application to the SignPath Foundation in progress. Until it is approved, the binaries in
+> [Releases](https://github.com/Aldeman/nsc-agente/releases) are built by GitHub Actions from the tagged
+> source (see `.github/workflows/build.yml` and `SHA256SUMS`) but are **not yet Authenticode-signed**.
+
+Only binaries built by the GitHub Actions workflow of this repository, from a tagged commit, are signed.
+
+**Team roles**
+- Committers and reviewers: [Aldeman](https://github.com/Aldeman) (NSControl)
+- Approvers: [Aldeman](https://github.com/Aldeman) (NSControl)
+
+**Privacy policy:** this program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it. The agent only sends data
+to the management console configured by the organization's administrator at installation time; what is
+collected is described in [PRIVACIDADE.md](PRIVACIDADE.md).
