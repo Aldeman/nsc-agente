@@ -95,4 +95,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "nsc-agente $TAG" \
-            --notes "Binários compilados pelo GitHub Actions a partir da tag $TAG (SHA256SUMS incluído). Ainda sem assinatura Authenticode."
+            --notes "Binários compilados pelo GitHub Actions a partir da tag $TAG (SHA256SUMS incluído). Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) — ver a [code signing policy](https://github.com/$GITHUB_REPOSITORY#code-signing-policy)."
