@@ -1,0 +1,81 @@
+# Compila o agente a partir deste repositório (build verificável) e publica os binários como artefato.
+# Tag vX.Y.Z = versão a assinar. A assinatura de código (SignPath Foundation) entra aqui quando o
+# projeto for aceito; até lá os binários saem sem assinatura Authenticode.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verificar e testar
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test ./...
+
+      - name: Metadados do executável Windows (versão, produto, editor)
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          V=$(tr -d ' \n' < VERSAO)
+          cd cmd/nsc-agente
+          go-winres simply --arch amd64 \
+            --product-name "nsc-agente" \
+            --file-description "Agente de estações do NSControl Central" \
+            --company-name "NSControl" \
+            --copyright "NSControl - AGPL-3.0" \
+            --original-filename nsc-agente-windows-amd64.exe \
+            --file-version "$V.0" --product-version "$V.0"
+
+      - name: Compilar
+        run: |
+          V=$(tr -d ' \n' < VERSAO)
+          mkdir -p dist
+          for alvo in windows/amd64 linux/amd64; do
+            so=${alvo%/*}; arq=${alvo#*/}; ext=$([ "$so" = windows ] && echo .exe || true)
+            CGO_ENABLED=0 GOOS=$so GOARCH=$arq go build -trimpath -ldflags "-s -w -X main.versao=$V" \
+              -o "dist/nsc-agente-$so-$arq$ext" ./cmd/nsc-agente
+          done
+          (cd dist && sha256sum nsc-agente-* > SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nsc-agente
+          path: dist/
+          if-no-files-found: error
+
+  # Tag vX.Y.Z: cria a release do GitHub com os binários compilados acima (mesmo artefato, sem recompilar).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nsc-agente
+          path: dist
+
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "nsc-agente $TAG" \
+            --notes "Binários compilados pelo GitHub Actions a partir da tag $TAG (SHA256SUMS incluído). Ainda sem assinatura Authenticode."
