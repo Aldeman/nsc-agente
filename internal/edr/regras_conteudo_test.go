@@ -60,3 +60,26 @@ func TestRegrasDoConteudo(t *testing.T) {
 		}
 	}
 }
+
+// iscas.json do Central: o formato que o agente aceita (modelos válidos, nomes antigos para os agentes até 0.22)
+func TestIscasDoConteudo(t *testing.T) {
+	dir := os.Getenv("NSC_CONTEUDO_EDR")
+	if dir == "" {
+		t.Skip("NSC_CONTEUDO_EDR não definida")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "iscas.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c ConfigIscas
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validar(); err != nil {
+		t.Fatal(err)
+	}
+	antigo := ConfigIscas{Pastas: c.Pastas, Nomes: c.Nomes}
+	if len(c.Modelos) == 0 || antigo.Validar() != nil {
+		t.Fatal("iscas.json precisa dos modelos (0.23+) e dos nomes antigos válidos (até 0.22)")
+	}
+}

@@ -2,8 +2,8 @@
 
 `nsc-agente` é o agente de estações do **NSControl Central** (Windows e Linux), escrito em Go.
 Licença: [GNU AGPL-3.0](LICENSE).
-Assinatura de código: free code signing provided by [SignPath.io](https://signpath.io), certificate by
-[SignPath Foundation](https://signpath.org) — ver [Code signing policy](#code-signing-policy).
+Assinatura de código: o `.exe` das releases é assinado (Authenticode) com certificado Certum Open Source
+Code Signing — ver [Code signing policy](#code-signing-policy).
 
 > *English summary:* endpoint agent for the NSControl Central management console. It collects
 > inventory, security posture (Windows Defender, Windows Update, BitLocker, firewall…), installed
@@ -65,14 +65,18 @@ Veja [PRIVACIDADE.md](PRIVACIDADE.md): o que é enviado, para onde, e como parar
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
+Windows release binaries are Authenticode-signed with a **Certum Open Source Code Signing** certificate
+issued to *Open Source Developer ALDEMAN ROCHA QUIROGA* (SHA-1 thumbprint
+`44DE55C510EBAAC7D4FA2633D9A4151A2DD5C1FA`), with an RFC 3161 timestamp from Certum.
 
-> Status: application to the SignPath Foundation in progress. Until it is approved, the binaries in
-> [Releases](https://github.com/Aldeman/nsc-agente/releases) are built by GitHub Actions from the tagged
-> source (see `.github/workflows/build.yml` and `SHA256SUMS`) but are **not yet Authenticode-signed**.
+The binaries are built from the tagged source (`go build -trimpath`, see `.github/workflows/build.yml`
+for the same build in CI), signed by the maintainer, and published in
+[Releases](https://github.com/Aldeman/nsc-agente/releases) together with `SHA256SUMS`. The very same
+signed files are the ones delivered by the automatic update of NSControl Central. Releases up to
+v0.22.0 are not Authenticode-signed.
 
-Only binaries built by the GitHub Actions workflow of this repository, from a tagged commit, are signed.
+To check a downloaded file on Windows: right-click → Properties → *Digital Signatures*, or
+`Get-AuthenticodeSignature nsc-agente-windows-amd64.exe`.
 
 **Team roles**
 - Committers and reviewers: [Aldeman](https://github.com/Aldeman) (NSControl)

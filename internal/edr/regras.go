@@ -2,7 +2,10 @@ package edr
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 	"sync/atomic"
 )
 
@@ -41,9 +44,61 @@ func DefinirConfigSysmon(b []byte) {
 	sysmonAtual.Store(&c)
 }
 
-func configSysmon() []byte {
+var nomesIscasSysmon atomic.Pointer[[]string]
+
+// DefinirNomesIscas: nomes das iscas DESTA máquina, que entram na configuração do Sysmon (o Central não
+// conhece os nomes, sorteados aqui)
+func DefinirNomesIscas(n []string) {
+	c := append([]string(nil), n...)
+	nomesIscasSysmon.Store(&c)
+}
+
+func configBase() []byte {
 	if p := sysmonAtual.Load(); p != nil {
 		return *p
 	}
 	return nil
+}
+
+// configSysmon: a do Central + as iscas desta máquina (criação da cópia criptografada e exclusão)
+func configSysmon() []byte { return comIscas(configBase(), true) }
+
+// configSysmonSemExclusao: plano B para Sysmon que não aceita a regra de exclusão (evento 26)
+func configSysmonSemExclusao() []byte { return comIscas(configBase(), false) }
+
+var reSchemaSysmon = regexp.MustCompile(`schemaversion="[0-9.]+"`)
+
+func comIscas(xml []byte, exclusao bool) []byte {
+	var nomes []string
+	if p := nomesIscasSysmon.Load(); p != nil {
+		nomes = *p
+	}
+	if len(xml) == 0 || len(nomes) == 0 {
+		return xml
+	}
+	var ok []string
+	for _, n := range nomes {
+		if n != "" && !strings.ContainsAny(n, ";<>&\"") {
+			ok = append(ok, n)
+		}
+	}
+	if len(ok) == 0 {
+		return xml
+	}
+	s := string(xml)
+	const criar = `<FileCreate onmatch="include">`
+	if strings.Contains(s, criar) {
+		bases := make([]string, len(ok))
+		for i, n := range ok {
+			bases[i] = strings.TrimSuffix(n, filepath.Ext(n))
+		}
+		s = strings.Replace(s, criar, criar+"\n        <TargetFilename condition=\"contains any\">"+strings.Join(bases, ";")+"</TargetFilename>", 1)
+	}
+	const apagar = `<FileDelete onmatch="include" />`
+	if exclusao && strings.Contains(s, apagar) {
+		s = strings.Replace(s, apagar, apagar+"\n      <FileDeleteDetected onmatch=\"include\">\n        <TargetFilename condition=\"contains any\">"+
+			strings.Join(ok, ";")+"</TargetFilename>\n      </FileDeleteDetected>", 1)
+		s = reSchemaSysmon.ReplaceAllString(s, `schemaversion="4.90"`)
+	}
+	return []byte(s)
 }

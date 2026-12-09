@@ -170,10 +170,19 @@ func AtivarSysmon(ctx context.Context, pasta string) (string, error) {
 			return "Sysmon já ativo com a configuração atual", nil
 		}
 		_, img := servicoSysmon()
+		obs := ""
 		if _, err := rodar(ctx, 2*time.Minute, img, "-c", cfg); err != nil {
-			return "", err
+			// Sysmon antigo não conhece a regra de exclusão das iscas (evento 26): aplica sem ela
+			if err2 := os.WriteFile(cfg, configSysmonSemExclusao(), 0o600); err2 != nil {
+				return "", err
+			}
+			if _, err2 := rodar(ctx, 2*time.Minute, img, "-c", cfg); err2 != nil {
+				return "", err
+			}
+			obs = " (sem a regra de exclusão das iscas: " + err.Error() + ")"
 		}
-		return "configuração do Sysmon atualizada", os.WriteFile(marcador(pasta), []byte(hashConfig()), 0o600)
+		// marca a configuração completa como aplicada mesmo no plano B: não reaplica em laço
+		return "configuração do Sysmon atualizada" + obs, os.WriteFile(marcador(pasta), []byte(hashConfig()), 0o600)
 	}
 	exe, err := baixarSysmon(ctx, dir)
 	if err != nil {
@@ -184,7 +193,15 @@ func AtivarSysmon(ctx context.Context, pasta string) (string, error) {
 		return "", err
 	}
 	if _, err := rodar(ctx, 5*time.Minute, exe, "-accepteula", "-i", cfg); err != nil {
-		return "", err
+		if nome, _ := servicoSysmon(); nome != "" {
+			return "", err
+		}
+		if err2 := os.WriteFile(cfg, configSysmonSemExclusao(), 0o600); err2 != nil {
+			return "", err
+		}
+		if _, err2 := rodar(ctx, 5*time.Minute, exe, "-accepteula", "-i", cfg); err2 != nil {
+			return "", err
+		}
 	}
 	if nome, _ := servicoSysmon(); nome == "" {
 		return "", errors.New("o Sysmon não ficou instalado")

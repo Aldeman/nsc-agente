@@ -972,7 +972,7 @@ func (a *Agente) vigiarIscas(ctx context.Context) {
 	}
 	plantadas := edr.CarregarIscas(a.Estado.Pasta)
 	var cfgAtual string
-	var plantioEm time.Time
+	var plantioEm, ultimaMexida time.Time
 	var pendentes []coleta.Evento
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -988,6 +988,7 @@ func (a *Agente) vigiarIscas(ctx context.Context) {
 				edr.RemoverIscas(plantadas)
 				plantadas, cfgAtual = nil, ""
 				_ = edr.GuardarIscas(a.Estado.Pasta, nil)
+				edr.DefinirNomesIscas(nil)
 				log.Printf("iscas: removidas (EDR desligado)")
 			}
 			continue
@@ -1005,19 +1006,42 @@ func (a *Agente) vigiarIscas(ctx context.Context) {
 			}
 			plantadas, cfgAtual, plantioEm = novas, string(cfg), time.Now()
 			_ = edr.GuardarIscas(a.Estado.Pasta, plantadas)
+			edr.DefinirNomesIscas(edr.NomesIscas(plantadas)) // nomes desta máquina na configuração do Sysmon
 		}
 		if ms := edr.ConferirIscas(plantadas, n%12 == 0); len(ms) > 0 {
 			mexidas := map[string]bool{}
+			// uma isca só, sem outra mexida nos últimos 10 min: candidata a ação manual
+			sozinha := len(ms) == 1 && time.Since(ultimaMexida) > 10*time.Minute
+			ultimaMexida = time.Now()
 			for i, m := range ms {
 				mexidas[m.Isca.Caminho] = true
 				d := edr.AlertaIsca(m)
 				// quem mexeu: o Sysmon registra a criação de arquivo com o nome da isca (cópia criptografada)
 				base := strings.TrimSuffix(filepath.Base(m.Isca.Caminho), filepath.Ext(m.Isca.Caminho))
-				if p := coleta.EventoRecenteCom(edr.CanalSysmon, "EventID=11", "TargetFilename", base, a.Exe, 10*time.Minute); p != nil {
+				copia := coleta.EventoRecenteCom(edr.CanalSysmon, "EventID=11", "TargetFilename", base, a.Exe, 10*time.Minute)
+				if copia != nil {
 					for _, k := range []string{"Image", "User", "ProcessId"} {
-						if p[k] != "" {
-							d[k] = p[k]
+						if copia[k] != "" {
+							d[k] = copia[k]
 						}
+					}
+				}
+				if m.Acao == "apagado" && copia == nil {
+					// Explorer: Delete manda para a Lixeira; Shift+Delete apaga (Sysmon, evento 26)
+					if u, ok := edr.NaLixeira(m.Isca.Caminho); ok && sozinha {
+						d = edr.AlertaIscaManual(m, "movido para a Lixeira", u, "")
+					} else if p := coleta.EventoRecenteCom(edr.CanalSysmon, "EventID=26", "TargetFilename", filepath.Base(m.Isca.Caminho), a.Exe, 10*time.Minute); p != nil {
+						if sozinha && strings.HasSuffix(strings.ToLower(p["Image"]), `\explorer.exe`) {
+							d = edr.AlertaIscaManual(m, "apagado pelo Explorer", p["User"], p["Image"])
+						} else {
+							for _, k := range []string{"Image", "User", "ProcessId"} {
+								if p[k] != "" {
+									d[k] = p[k]
+								}
+							}
+						}
+					} else if ok {
+						d["como"], d["User"] = "movido para a Lixeira", u
 					}
 				}
 				agora := time.Now()

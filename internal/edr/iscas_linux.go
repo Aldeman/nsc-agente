@@ -7,3 +7,5 @@ func perfisUsuarios() []string { return nil }
 func raizesDados() []string    { return nil }
 func ocultar(string)           {}
 func desocultar(string)        {}
+
+func NaLixeira(string) (string, bool) { return "", false }

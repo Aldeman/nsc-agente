@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -65,4 +66,35 @@ func desocultar(p string) {
 	if u, err := windows.UTF16PtrFromString(p); err == nil {
 		_ = windows.SetFileAttributes(u, windows.FILE_ATTRIBUTE_NORMAL)
 	}
+}
+
+// NaLixeira: a isca foi para a Lixeira (apagar pelo Explorer é mover para C:\$Recycle.Bin\<SID>\$R…,
+// com um $I… que guarda o caminho original)? Devolve a conta dona da Lixeira. Ransomware não usa a Lixeira.
+func NaLixeira(caminho string) (string, bool) {
+	vol := filepath.VolumeName(caminho)
+	if vol == "" {
+		return "", false
+	}
+	l, _ := filepath.Glob(filepath.Join(vol+`\`, "$Recycle.Bin", "*", "$I*"))
+	for _, f := range l {
+		st, err := os.Stat(f)
+		if err != nil || st.Size() > 4096 || time.Since(st.ModTime()) > 2*time.Hour {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil || !strings.EqualFold(caminhoOriginalLixeira(b), caminho) {
+			continue
+		}
+		sidTxt := filepath.Base(filepath.Dir(f))
+		if sid, err := windows.StringToSid(sidTxt); err == nil {
+			if conta, dominio, _, err := sid.LookupAccount(""); err == nil {
+				if dominio != "" {
+					return dominio + `\` + conta, true
+				}
+				return conta, true
+			}
+		}
+		return sidTxt, true
+	}
+	return "", false
 }
