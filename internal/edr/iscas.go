@@ -17,7 +17,7 @@ import (
 	"unicode/utf16"
 )
 
-// Arquivos-isca contra ransomware: arquivos ocultos com cara de documento nas pastas dos usuários e
+// Arquivos-isca contra ransomware: arquivos ocultos (e de sistema, no Windows) com cara de documento nas pastas dos usuários e
 // na raiz dos discos de dados. Ninguém tem motivo para abrir; se mudarem ou sumirem, quase certamente
 // é criptografia em andamento. Nomes e pastas vêm do Central (conteúdo assinado) — o código do agente
 // é público e o atacante não pode saber quais arquivos pular.
@@ -322,6 +322,7 @@ func PlantarIscas(c *ConfigIscas, atuais []Isca) ([]Isca, []error) {
 		usados := map[string]bool{}
 		inicial := false
 		for _, i := range tem {
+			ocultar(i.Caminho) // plantadas antes do atributo de sistema (agente até 0.23.1) ganham o atributo
 			r = append(r, i)
 			manter[strings.ToLower(i.Caminho)] = true
 			m := modeloDe(filepath.Base(i.Caminho))

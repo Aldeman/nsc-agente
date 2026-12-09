@@ -56,9 +56,11 @@ func raizesDados() []string {
 	return r
 }
 
+// ocultar: oculto + sistema, para a isca não aparecer nem com "Mostrar itens ocultos" ligado no Explorer
+// (usuário apagava o "arquivo estranho"); só aparece desmarcando "Ocultar arquivos protegidos do sistema"
 func ocultar(p string) {
 	if u, err := windows.UTF16PtrFromString(p); err == nil {
-		_ = windows.SetFileAttributes(u, windows.FILE_ATTRIBUTE_HIDDEN)
+		_ = windows.SetFileAttributes(u, windows.FILE_ATTRIBUTE_HIDDEN|windows.FILE_ATTRIBUTE_SYSTEM)
 	}
 }
 

@@ -28,33 +28,10 @@ jobs:
           go test ./...
 
       - name: Metadados do executável Windows (versão, produto, empresa)
-        # Só RT_VERSION: sem manifesto nem ícone, para o executável se comportar como o compilado pelo Central.
+        # Só RT_VERSION (winres.json, o mesmo do empacotar.sh do Central): sem manifesto nem ícone.
         run: |
           go install github.com/tc-hib/go-winres@v0.3.3
-          V=$(tr -d ' \n' < VERSAO)
-          cat > "$RUNNER_TEMP/winres.json" <<EOF
-          {
-            "RT_VERSION": {
-              "#1": {
-                "0000": {
-                  "fixed": { "file_version": "$V.0", "product_version": "$V.0" },
-                  "info": {
-                    "0409": {
-                      "CompanyName": "NSControl",
-                      "FileDescription": "Agente de estações do NSControl Central",
-                      "FileVersion": "$V",
-                      "InternalName": "nsc-agente",
-                      "LegalCopyright": "NSControl - AGPL-3.0",
-                      "OriginalFilename": "nsc-agente-windows-amd64.exe",
-                      "ProductName": "nsc-agente",
-                      "ProductVersion": "$V"
-                    }
-                  }
-                }
-              }
-            }
-          }
-          EOF
+          sed "s/VERSAO/$(tr -d ' \n' < VERSAO)/g" winres.json > "$RUNNER_TEMP/winres.json"
           go-winres make --in "$RUNNER_TEMP/winres.json" --arch amd64 --out cmd/nsc-agente/rsrc
 
       - name: Compilar
